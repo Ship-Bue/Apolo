@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+<title>Organizador</title>
+<meta name="description" content="Tarefas, calendário, gastos e treino em um só lugar.">
+<meta name="theme-color" content="#120f10">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Organizador">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="view"></main>
+<nav id="tabs" aria-label="Seções">
+  <button data-act="tab" data-id="hoje"><svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>Hoje</button>
+  <button data-act="tab" data-id="calendario"><svg viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>Calendário</button>
+  <button data-act="tab" data-id="gastos"><svg viewBox="0 0 24 24"><path d="M3 7h18v12H3zM3 11h18M7 15h4"/></svg>Gastos</button>
+  <button data-act="tab" data-id="treino"><svg viewBox="0 0 24 24"><path d="M7 7v10M17 7v10M4 9.500v5M20 9.500v5M7 12h10"/></svg>Treino</button>
+</nav>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<script src="app.js"></script>
+</body>
+</html>
