@@ -233,7 +233,7 @@ function settings() {
 }
 async function exportData() {
   const text = locked ? localStorage.getItem(KEY) : JSON.stringify(db, null, 2);
-  const file = new File([text], `organizador-${today()}.json`, { type: 'application/json' });
+  const file = new File([text], `apolo-${today()}.json`, { type: 'application/json' });
   if (/iPhone|iPad|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; }
     catch (e) { if (e.name === 'AbortError') return; }
