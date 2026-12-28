@@ -60,11 +60,13 @@ function clean(raw) {
   };
 }
 
-let db = empty();
+const newMeta = () => ({ uid: '', cursor: 0, shadow: {} });
+let db = empty(), meta = newMeta(); // meta: o que já foi sincronizado; salvo junto com os dados
+const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? r.sync : newMeta();
 let locked = false; // dados ilegíveis: não sobrescrever
 try {
   const saved = localStorage.getItem(KEY);
-  if (saved) db = clean(JSON.parse(saved));
+  if (saved) { const raw = JSON.parse(saved); db = clean(raw); meta = readMeta(raw); }
 } catch { locked = true; }
 
 let tab = 'hoje', day = today(), month = day.slice(0, 7), lastToday = day;
@@ -74,11 +76,13 @@ function toast(msg) {
   t.textContent = msg; t.classList.add('on');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3000);
 }
+function persist() {
+  try { localStorage.setItem(KEY, JSON.stringify({ ...db, sync: meta })); }
+  catch { toast('Não foi possível salvar. Exporte um backup.'); }
+}
 function save() {
   if (locked) return toast('Dados ilegíveis: restaure um backup antes de continuar');
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
-  catch { toast('Não foi possível salvar. Exporte um backup.'); }
-  render();
+  persist(); render(); syncSoon();
 }
 
 const occurs = (t, d) => d >= t.date && (!t.until || d <= t.until) &&
@@ -162,7 +166,17 @@ const views = {
   },
 };
 
+// Atualização vinda da nuvem: não perde o que está sendo digitado.
+function renderKeepingInput() {
+  const old = $('.quick input'), text = old?.value, focus = old && document.activeElement === old;
+  render();
+  const now = $('.quick input');
+  if (now && text) now.value = text;
+  if (now && focus) now.focus();
+}
 function render() {
+  $('#tabs').hidden = needLogin();
+  if (needLogin()) { $('#view').innerHTML = loginView(); return; }
   $('#view').innerHTML = (locked ? '<div class="card over"><b>Não consegui ler os dados salvos.</b><p>Eles não foram apagados. Restaure um backup em Ajustes.</p></div>' : '') + views[tab]();
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.id === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
 }
@@ -227,7 +241,7 @@ function editWorkout(w) {
 }
 function settings() {
   onSubmit = onDelete = null;
-  $('#dlg').innerHTML = `<h2>Ajustes e backup</h2><p>Seus dados ficam só neste aparelho. Exporte um backup de vez em quando e guarde em outro lugar.</p>
+  $('#dlg').innerHTML = `<h2>Ajustes e backup</h2>${accountBox()}<p>${auth ? 'Seus dados ficam neste aparelho e na sua conta.' : 'Seus dados ficam só neste aparelho.'} Exporte um backup de vez em quando e guarde em outro lugar.</p>
     <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn del full" data-act="close">Fechar</button>`;
   $('#dlg').showModal();
 }
@@ -269,7 +283,11 @@ const acts = {
   rmEx: (d, el) => el.closest('.ex').remove(),
   exDone: d => { const s = session(d.id); s.checked = toggle(s.checked, d.x); save(); },
   finish: d => { const s = session(d.id); s.finished = !s.finished; save(); if (s.finished) toast('Treino concluído'); },
-  settings, export: exportData,
+  settings, export: exportData, logout,
+  syncNow: () => sync(true),
+  authMode: d => { authMode = d.id; status = ''; render(); },
+  noAccount: () => { localStorage.setItem(LOCAL_ONLY, '1'); render(); },
+  showLogin: () => { localStorage.removeItem(LOCAL_ONLY); $('#dlg').close(); render(); },
   import: () => $('#file').click(),
   close: () => $('#dlg').close(),
   delete: () => { if (onDelete && onDelete() !== false) { $('#dlg').close(); save(); } },
@@ -281,7 +299,8 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
-  if (e.target.dataset.form === 'quick') {
+  if (e.target.dataset.form === 'auth') authSubmit(f, e.target);
+  else if (e.target.dataset.form === 'quick') {
     if (!f.title.trim()) return;
     db.tasks.push({ id: uid(), title: f.title.trim(), date: day, time: '', repeat: 'none', until: '', done: [] });
     save(); $('.quick input').focus();
@@ -296,7 +315,7 @@ $('#file').addEventListener('change', async e => {
   if (!file) return;
   let data;
   try { data = clean(JSON.parse(await file.text())); } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
-  if (!confirm(`Restaurar ${data.tasks.length} tarefas, ${data.expenses.length} gastos e ${data.workouts.length} treinos? Isso substitui os dados atuais.`)) return;
+  if (!confirm(`Restaurar ${data.tasks.length} tarefas, ${data.expenses.length} gastos e ${data.workouts.length} treinos? Isso substitui os dados atuais${auth ? ' em todos os seus aparelhos' : ''}.`)) return;
   db = data; locked = false; $('#dlg').close(); save(); toast('Backup restaurado');
 });
 // Virou o dia com o app aberto em segundo plano.
@@ -307,10 +326,12 @@ document.addEventListener('visibilitychange', () => {
 });
 // Outra aba alterou os dados.
 addEventListener('storage', e => {
+  if (e.key === AUTH) { auth = readAuth(); $('#dlg').close(); render(); return; }
   if (e.key !== KEY || !e.newValue) return;
-  try { db = clean(JSON.parse(e.newValue)); locked = false; $('#dlg').close(); render(); } catch {}
+  try { const raw = JSON.parse(e.newValue); db = clean(raw); meta = readMeta(raw); locked = false; $('#dlg').close(); render(); } catch {}
 });
 
 render();
+startSync();
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

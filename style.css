@@ -78,3 +78,8 @@ label input,label select{margin-top:4px;color:var(--ink)}
 #toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s;width:max-content;max-width:90vw}
 #toast.on{opacity:1}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.login{max-width:420px;margin:4vh auto 0;text-align:center}
+.login img{border-radius:18px}
+.login form{text-align:left;margin-top:18px}
+.login form h2{margin:0 0 12px}
+.btn:disabled{opacity:.6}
