@@ -70,10 +70,15 @@ const GUESS = [
   ['Compras', /amazon|mercado ?livre|mercadolivre|shopee|magalu|magazine|shein|aliexpress|\blojas?\b|renner|riachuelo|americanas/],
 ];
 // Filtros: "comércio que contém este texto é desta categoria". O texto mais longo ganha.
-let allRules = false;
 const words = s => ` ${plain(s).replace(/\s+/g, ' ').trim()}`;
 const hits = (r, desc) => words(desc).includes(words(r.match));
-const ruleFor = desc => db.rules.filter(r => hits(r, desc)).sort((a, b) => b.match.length - a.match.length)[0];
+// Guarda a resposta de cada nome enquanto os filtros forem os mesmos: a tela pergunta isso para todos os lançamentos.
+let known = { rules: null, n: 0, by: new Map() };
+function ruleFor(desc) {
+  if (known.rules !== db.rules || known.n !== db.rules.length) known = { rules: db.rules, n: db.rules.length, by: new Map() };
+  if (!known.by.has(desc)) known.by.set(desc, db.rules.filter(r => hits(r, desc)).sort((a, b) => b.match.length - a.match.length)[0]);
+  return known.by.get(desc);
+}
 const guessCat = desc => { const c = ruleFor(desc)?.cat; return c && c !== IGNORE ? c : GUESS.find(g => g[1].test(plain(desc)))?.[0] || 'Outros'; };
 // Nome bonito escolhido no filtro. Só na tela: o nome original continua guardado, para o filtro achar.
 const showDesc = desc => (desc && ruleFor(desc)?.name) || desc;
@@ -94,9 +99,19 @@ function offerRule(e) {
   toast('Filtro salvo');
 }
 function rulesList() {
-  const list = [...db.rules].sort((a, b) => plain(a.name || a.match).localeCompare(plain(b.name || b.match))), show = allRules ? list : list.slice(0, 3);
-  return `<h2>Filtros</h2>${list.length ? `<div class="rows">${show.map(r => `<button class="row" data-act="rule" data-id="${esc(r.id)}"><span class="grow">${esc(r.name || r.match)}${r.name ? `<small>${esc(r.match)}</small>` : ''}</span><span class="mute">${esc(r.cat)}</span></button>`).join('')}</div>` : '<p class="sum">Escolha a categoria de cada comércio, e os próximos extratos já vêm certos.</p>'}` +
-    (list.length > show.length ? `<button class="btn del full" data-act="allRules">Ver todos (${list.length})</button>` : '') + '<button class="btn sec full" data-act="newRule">Adicionar filtro</button>';
+  const list = [...db.rules].sort((a, b) => plain(a.name || a.match).localeCompare(plain(b.name || b.match)));
+  return `<h2>Filtros</h2><p class="sum">Escolha a categoria de cada comércio, e os próximos extratos já vêm certos.</p><button class="btn sec full" data-act="newRule">Adicionar filtro</button>` +
+    (list.length ? `<div class="rows after">${list.map(r => `<button class="row" data-act="rule" data-id="${esc(r.id)}"><span class="grow">${esc(r.name || r.match)}${r.name ? `<small>${esc(r.match)}</small>` : ''}</span><span class="mute">${esc(r.cat)}</span></button>`).join('')}</div>` : '');
+}
+// Filtros e categorias ficam numa tela à parte, para a aba Gastos mostrar só os gastos.
+let setupFrom = 0;
+const setupRow = () => `<div class="rows after"><button class="row" data-act="setup"><span class="grow">Filtros e categorias<small>${db.rules.length === 1 ? '1 filtro' : `${db.rules.length} filtros`}, ${db.cats.length === 1 ? '1 categoria criada' : `${db.cats.length} categorias criadas`}</small></span><span class="go">Abrir</span></button></div>`;
+const setupView = () => `<header class="hero"><div class="bar"><button class="return" data-act="setupBack"><svg viewBox="0 0 24 24"><path d="${ICON.prev}"/></svg>Gastos</button></div><h1 class="word">Categorias</h1></header>` + catsList() + rulesList();
+function openSetup(on) {
+  if (on) setupFrom = scrollY;
+  setup = on; render(); scrollTo(0, on ? 0 : setupFrom);
+  $('#view').classList.add('enter', on ? 'ahead' : 'back');
+  $(on ? '[data-act=setupBack]' : '[data-act=setup]').focus({ preventScroll: true });
 }
 // Categorias fixas, as criadas e as que só aparecem em algum gasto; "Outros" fica no fim.
 const NEW = '+';
@@ -125,7 +140,7 @@ function pickNew(sel) {
 }
 function catsList() {
   const list = [...db.cats].sort((a, b) => plain(a.name).localeCompare(plain(b.name)));
-  return `<h2>Categorias</h2>${list.length ? `<div class="rows">${list.map(c => { const n = db.expenses.filter(e => e.cat === c.name).length; return `<button class="row" data-act="cat" data-id="${esc(c.id)}"><span class="grow">${esc(c.name)}</span><span class="mute">${n === 1 ? '1 gasto' : `${n} gastos`}</span></button>`; }).join('')}</div>` : '<p class="sum">Crie as suas, além das que já vêm prontas.</p>'}<button class="btn sec full" data-act="newCat">Adicionar categoria</button>`;
+  return `<h2>Criadas por você</h2>${list.length ? `<div class="rows">${list.map(c => { const n = db.expenses.filter(e => e.cat === c.name).length; return `<button class="row" data-act="cat" data-id="${esc(c.id)}"><span class="grow">${esc(c.name)}</span><span class="mute">${n === 1 ? '1 gasto' : `${n} gastos`}</span></button>`; }).join('')}</div>` : '<p class="sum">Crie as suas, além das que já vêm prontas.</p>'}<button class="btn sec full" data-act="newCat">Adicionar categoria</button>`;
 }
 function editCat(c) {
   const move = to => { for (const x of [...db.expenses, ...db.rules]) if (x.cat === c.name) x.cat = to; db.cats = db.cats.filter(x => x.id !== c.id); };

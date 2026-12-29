@@ -59,6 +59,14 @@ h2{font-family:Grenze,Georgia,serif;font-weight:500;font-size:32px;line-height:1
 .btn:disabled{opacity:.5}
 .full{width:100%;margin-top:10px}
 .gap{height:22px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.pair .btn{padding:10px;font-size:15px}
+.rows.after{margin-top:22px}
+.date{display:flex;justify-content:space-between;gap:12px;margin:26px 0 8px;font-size:15px;font-weight:400;color:var(--mute)}
+h2+.date{margin-top:14px}
+.date .num{font-weight:400}
+.return{display:flex;align-items:center;gap:6px;min-height:44px;margin-left:-6px;padding-right:12px;font-weight:600}
+.return svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8}
 .quick{display:flex;gap:8px;margin:22px 0 16px}
 input:not([type=checkbox]):not([type=file]),select{width:100%;min-height:50px;padding:12px 14px;border:1px solid #7d776f;background:var(--fill);font-size:17px;appearance:none;-webkit-appearance:none}
 input::placeholder{color:var(--mute);opacity:1}

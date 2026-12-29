@@ -6,7 +6,8 @@ const WD = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
-const money = c => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }); // um só, porque criar é lento
+const money = c => BRL.format(c / 100);
 const cap = s => s[0].toUpperCase() + s.slice(1);
 
 // Datas são sempre 'AAAA-MM-DD' no horário local, nunca UTC.
@@ -99,6 +100,7 @@ try {
 } catch { locked = true; }
 
 let allLate = false; // mostra todas as tarefas que ficaram para trás
+let setup = false; // tela de filtros e categorias, dentro da aba Gastos
 let tab = 'hoje', day = today(), month = day.slice(0, 7), lastToday = day;
 
 function toast(msg) {
@@ -176,9 +178,16 @@ function taskList(d) {
     <input class="check" type="checkbox" data-act="done" data-id="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}" ${t2(t, d) ? 'checked' : ''}>
     <button class="grow" data-act="task" data-id="${esc(t.id)}"><span class="what">${esc(t.title)}</span>${t.time || t.repeat !== 'none' ? `<small>${esc([t.time, repeatText(t), streakText(t, d)].filter(Boolean).join(', '))}</small>` : ''}</button></div>`).join('')}</div>`;
 }
-function expenseList(list, showDate) {
+function expenseList(list) {
   return `<div class="rows">${list.map(e => `<button class="row" data-act="expense" data-id="${esc(e.id)}">
-    <span class="grow">${esc(showDesc(e.desc) || e.cat)}<small>${esc([showDate && shortDate(e.date), e.desc && e.cat].filter(Boolean).join(', '))}</small></span><span class="num">${money(e.cents)}</span></button>`).join('')}</div>`;
+    <span class="grow">${esc(showDesc(e.desc) || e.cat)}${e.desc ? `<small>${esc(e.cat)}</small>` : ''}</span><span class="num">${money(e.cents)}</span></button>`).join('')}</div>`;
+}
+// Lançamentos do mês separados por dia, com o total de cada um. A lista já vem ordenada.
+function expenseDays(list) {
+  const days = new Map();
+  for (const e of list) days.has(e.date) ? days.get(e.date).push(e) : days.set(e.date, [e]);
+  const name = d => d === today() ? 'Hoje' : d === addDays(today(), -1) ? 'Ontem' : `${cap(weekday(d))}, ${parse(d).getDate()}`;
+  return [...days].map(([d, l]) => `<h3 class="date"><span>${esc(name(d))}</span><span class="num">${money(spent(l))}</span></h3>${expenseList(l)}`).join('');
 }
 function lateList() {
   const list = lateTasks(), show = allLate ? list : list.slice(0, 3);
@@ -219,15 +228,17 @@ const views = {
       (ex.length ? `<h2>Gastos, ${money(spent(ex))}</h2>` + expenseList(ex) : '');
   },
   gastos() {
+    if (setup) return setupView();
     const list = db.expenses.filter(e => e.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
     const total = spent(list), left = db.budget - total;
     const cats = allCats().map(c => [c, spent(list.filter(e => e.cat === c))]).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
     return hero((total / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }), db.budget ? Math.min(total / db.budget, 1) : null, monthName(month), 'month',
       `<p class="${db.budget && left < 0 ? 'over' : 'sum'}">${!db.budget ? 'reais gastos no mês' : left < 0 ? `${money(-left)} acima do limite de ${money(db.budget)}` : `reais gastos. Restam ${money(left)} de ${money(db.budget)}`}</p>`) +
-      '<div class="gap"></div><button class="btn full" data-act="newExpense">Adicionar gasto</button><button class="btn sec full" data-act="statement">Importar extrato</button>' +
-      `<button class="btn del full" data-act="budget">${db.budget ? 'Alterar limite mensal' : 'Definir limite mensal'}</button>` +
+      '<div class="gap"></div><button class="btn full" data-act="newExpense">Adicionar gasto</button>' +
+      `<div class="pair"><button class="btn sec" data-act="statement">Importar extrato</button><button class="btn sec" data-act="budget">${db.budget ? 'Alterar limite' : 'Definir limite'}</button></div>` +
       (cats.length ? `<h2>Para onde foi</h2>${cats.map(([c, v]) => `<div class="cat"><span>${esc(c)}</span><span class="num">${money(v)}</span></div><progress max="${total}" value="${v}" aria-label="${esc(c)}"></progress>`).join('')}` : '') +
-      rulesList() + catsList() + '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="empty">Nenhum gasto neste mês.</p>');
+      setupRow() +
+      '<h2>Lançamentos</h2>' + (list.length ? expenseDays(list) : '<p class="empty">Nenhum gasto neste mês.</p>');
   },
   treino() {
     const wd = parse(day).getDay();
@@ -382,7 +393,7 @@ function render() {
   $('#view').classList.remove('enter', 'ahead', 'back'); // tela refeita no meio da entrada não recomeça a animação
   const f = document.activeElement?.closest?.('#view [data-act]')?.dataset, had = f && { ...f };
   $('#tabs').hidden = needLogin();
-  if (needLogin()) { $('#view').innerHTML = loginView(); paintWord(); return; }
+  if (needLogin()) { setup = false; $('#view').innerHTML = loginView(); paintWord(); return; }
   $('#view').innerHTML = (locked ? '<div class="over"><b>Não consegui ler os dados salvos.</b><p>Eles não foram apagados. Restaure um backup em Ajustes.</p></div>' : '') + views[tab]();
   $('#tabs').style.setProperty('--at', tabAt(tab));
   // A tela pode ser refeita durante a entrada: a animação continua de onde estava.
@@ -522,7 +533,7 @@ const acts = {
   also: () => { if (performance.now() - dragEnd > 350) setAlso(!alsoOpen); },
   tab: d => {
     const way = tabAt(d.id) - tabAt(tab);
-    alsoOpen = false; tab = d.id; render(); scrollTo(0, 0);
+    alsoOpen = setup = false; tab = d.id; render(); scrollTo(0, 0);
     // A tela nova entra pelo lado em que a aba está no menu.
     if (way) $('#view').classList.add('enter', way > 0 ? 'ahead' : 'back');
   },
@@ -571,7 +582,8 @@ const acts = {
   cat: d => editCat(db.cats.find(x => x.id === d.id)),
   newRule: () => editRule(),
   rule: d => editRule(db.rules.find(x => x.id === d.id)),
-  allRules: () => { allRules = true; render(); },
+  setup: () => openSetup(true),
+  setupBack: () => openSetup(false),
   statement: () => $('#ofx').click(),
   close: () => $('#dlg').close(),
   delete: () => { if (onDelete && onDelete() !== false) { $('#dlg').close(); save(); } },
