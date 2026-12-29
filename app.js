@@ -33,7 +33,15 @@ const catName = v => typeof v === 'string' ? v.trim().slice(0, 40) : '';
 const amountText = c => (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const weekDays = v => Array.isArray(v) ? [0, 1, 2, 3, 4, 5, 6].filter(i => v.includes(i)) : [];
 const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && iso(parse(v)) === v;
-const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], rules: [], cats: [], budget: 0 });
+const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], rules: [], cats: [], events: [], budget: 0 });
+
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/, REPEAT = { weekly: 'toda semana', monthly: 'todo mês', yearly: 'todo ano' };
+function cleanEvent(x) {
+  if (!x || !/^e-\w+$/.test(x.id) || typeof x.title !== 'string' || !x.title.trim() || !isDate(x.date)) return null;
+  const time = HM.test(x.time) ? x.time : '';
+  return { id: x.id, title: x.title.trim().slice(0, 200), date: x.date, time, to: time && HM.test(x.to) && x.to > time ? x.to : '',
+    place: typeof x.place === 'string' ? x.place.trim().slice(0, 200) : '', repeat: Object.hasOwn(REPEAT, x.repeat) ? x.repeat : 'none' };
+}
 
 // Aceita só o formato conhecido; lança erro se o arquivo não servir.
 function clean(raw) {
@@ -51,6 +59,8 @@ function clean(raw) {
       .map(x => [x.id, { id: x.id, match: x.match, cat: x.cat, name: typeof x.name === 'string' ? x.name : '' }])).values()],
     // Categorias criadas pela pessoa, também opcionais.
     cats: [...new Map((Array.isArray(raw.cats) ? raw.cats : []).filter(x => x && /^c-\w+$/.test(x.id) && catName(x.name)).map(x => [x.id, { id: x.id, name: catName(x.name) }])).values()],
+    // Compromissos do calendário, também opcionais.
+    events: [...new Map((Array.isArray(raw.events) ? raw.events : []).map(cleanEvent).filter(Boolean).map(x => [x.id, x])).values()],
     tasks: raw.tasks.map(year).map(t => {
       need(t.id && t.title && isDate(t.date));
       return { id: String(t.id), title: String(t.title), date: t.date, time: String(t.time || ''),
@@ -77,13 +87,13 @@ function clean(raw) {
   };
 }
 
-const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 4 });
+const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 5 });
 // Um item estragado não pode travar o app: ele é separado, e o texto original fica guardado.
 function salvage(raw, text) {
   try { return clean(raw); } catch {}
   const out = empty(); let lost = 0;
   if (raw?.version !== 1) throw new Error('formato inválido');
-  Object.assign(out, clean({ ...empty(), budget: raw.budget, rules: raw.rules, cats: raw.cats }));
+  Object.assign(out, clean({ ...empty(), budget: raw.budget, rules: raw.rules, cats: raw.cats, events: raw.events }));
   for (const k of ['tasks', 'expenses', 'workouts', 'sessions']) for (const x of raw[k]) {
     try { out[k].push(clean({ ...empty(), [k]: [x] })[k][0]); }
     catch { lost++; delete meta.shadow[k === 'sessions' ? `${k}|${x?.date}|${x?.workoutId}` : `${k}|${x?.id}`]; }
@@ -92,7 +102,7 @@ function salvage(raw, text) {
   return out;
 }
 let db = empty(), meta = newMeta(); // meta: o que já foi sincronizado; salvo junto com os dados
-const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 4 ? r.sync : { ...r.sync, cursor: 0, v: 4 }) : newMeta(); // versões antigas perdiam filtros, categorias e dias da semana: relê uma vez
+const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 5 ? r.sync : { ...r.sync, cursor: 0, v: 5 }) : newMeta(); // versões antigas perdiam filtros, categorias, dias da semana e compromissos: relê uma vez
 let locked = false; // dados ilegíveis: não sobrescrever
 try {
   const saved = localStorage.getItem(KEY);
@@ -204,10 +214,10 @@ const views = {
   hoje() {
     const list = tasksOn(day), ok = list.filter(t => t2(t, day)).length;
     const ws = db.workouts.filter(w => w.days.includes(parse(day).getDay()));
-    const ex = db.expenses.filter(e => e.date === day);
+    const ex = db.expenses.filter(e => e.date === day), plans = agendaOn(day);
     return hero(weekday(day), list.length ? ok / list.length : null, dayMonth(day), 'day',
-      `<p class="sum">${!list.length ? 'Dia livre' : ok === list.length ? 'Tudo feito' : `${ok} de ${list.length} feitas`}</p>`, true) +
-      quick + taskList(day) + (day === today() ? lateList() : '') +
+      `<p class="sum">${!list.length ? plans.length ? `${plans.length} ${plans.length > 1 ? 'compromissos' : 'compromisso'}` : 'Dia livre' : ok === list.length ? 'Tudo feito' : `${ok} de ${list.length} feitas`}</p>`, true) +
+      quick + taskList(day) + (plans.length ? '<h2>Na agenda</h2>' + agendaRows(plans) : '') + (day === today() ? lateList() : '') +
       `<div class="alsoGap"></div><section class="also ${alsoOpen ? 'on' : hinted ? '' : 'hint'}"><button class="pull" data-act="also" aria-expanded="${alsoOpen}" aria-controls="also" aria-label="Também no dia: treino e gastos"><svg viewBox="0 0 24 24"><path d="M5 15l7-7 7 7"/></svg></button><div id="also" ${alsoOpen ? '' : 'inert'}><h2>Também no dia</h2><div class="rows">` +
       ws.map(w => `<button class="row" data-act="tab" data-id="treino"><span class="grow">${esc(w.name)}</span><span class="${sessionOf(w.id, day)?.finished ? 'mute' : 'go'}">${sessionOf(w.id, day)?.finished ? 'Treino feito' : 'Treinar'}</span></button>`).join('') +
       `<button class="row" data-act="newExpense"><span class="grow">Gastos<small>Toque para lançar</small></span><span class="num">${money(spent(ex))}</span></button></div></div></section>`;
@@ -217,15 +227,15 @@ const views = {
     let cells = WD.map(w => `<span>${w}</span>`).join('') + '<i></i>'.repeat(first.getDay());
     for (let i = 1; i <= n; i++) {
       const d = `${month}-${String(i).padStart(2, '0')}`;
-      const marks = [tasksOn(d).length && ['', 'tarefas'], db.expenses.some(e => e.date === d) && ['g', 'gastos'], db.sessions.some(s => s.date === d && s.finished) && ['t', 'treino feito']].filter(Boolean);
+      const marks = [agendaOn(d).length && ['e', 'compromissos'], tasksOn(d).length && ['', 'tarefas'], db.expenses.some(e => e.date === d) && ['g', 'gastos'], db.sessions.some(s => s.date === d && s.finished) && ['t', 'treino feito']].filter(Boolean);
       cells += `<button class="day ${d === today() ? 'today' : ''} ${d === day ? 'sel' : ''}" data-act="pick" data-id="${d}" aria-pressed="${d === day}" aria-label="${esc([longDate(d), ...marks.map(x => x[1])].join(', '))}">${i}<div class="marks">${marks.map(x => `<i class="m ${x[0]}"></i>`).join('')}</div></button>`;
     }
     const ex = db.expenses.filter(e => e.date === day), done = db.sessions.filter(s => s.date === day && s.finished);
     return hero(first.toLocaleDateString('pt-BR', { month: 'long' }), null, first.getFullYear(), 'month') +
-      `<div class="cal">${cells}</div><div class="key mute"><span><i class="m"></i>Tarefas</span><span><i class="m g"></i>Gastos</span><span><i class="m t"></i>Treino</span></div>` +
-      `<h2>${esc(longDate(day))}</h2>` + quick + taskList(day) +
+      `<div class="cal">${cells}</div><div class="key mute"><span><i class="m e"></i>Agenda</span><span><i class="m"></i>Tarefas</span><span><i class="m g"></i>Gastos</span><span><i class="m t"></i>Treino</span></div>` +
+      `<h2>${esc(longDate(day))}</h2>` + agendaRows(agendaOn(day)) + '<button class="btn sec full" data-act="newEvent">Novo compromisso</button>' + quick + taskList(day) +
       (done.length ? `<h2>Treino feito</h2>${done.map(s => `<p class="sum">${esc(s.name)}</p>`).join('')}` : '') +
-      (ex.length ? `<h2>Gastos, ${money(spent(ex))}</h2>` + expenseList(ex) : '');
+      (ex.length ? `<h2>Gastos, ${money(spent(ex))}</h2>` + expenseList(ex) : '') + linkRow();
   },
   gastos() {
     if (setup) return setupView();
@@ -263,13 +273,13 @@ const views = {
 };
 
 // Diminui o título só quando ele não cabe na largura.
-function fitWord() {
-  const w = $('.word');
+function fitTitle(w) {
   if (!w) return;
   w.style.fontSize = '';
   const room = w.parentElement.clientWidth, full = parseFloat(getComputedStyle(w).fontSize), width = w.getBoundingClientRect().width;
   if (width > room) w.style.fontSize = Math.floor(full * room / width) + 'px';
 }
+const fitWord = () => fitTitle($('.word'));
 let painted = { key: '', p: 0 };
 function paintWord() {
   fitWord();
@@ -582,6 +592,12 @@ const acts = {
   cat: d => editCat(db.cats.find(x => x.id === d.id)),
   newRule: () => editRule(),
   rule: d => editRule(db.rules.find(x => x.id === d.id)),
+  event: d => editEvent(db.events.find(x => x.id === d.id)),
+  newEvent: () => editEvent(),
+  link: () => linkMenu(),
+  linkPick: d => linkPick(d.id),
+  linkNow: (d, el) => linkNow(d.id, el),
+  linkOff: d => linkOff(d.id),
   setup: () => openSetup(true),
   setupBack: () => openSetup(false),
   statement: () => $('#ofx').click(),
@@ -619,7 +635,7 @@ $('#file').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
   let data;
-  try { const raw = JSON.parse(await file.text()); data = clean(raw); if (!raw.rules) data.rules = db.rules; if (!raw.cats) data.cats = db.cats; } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
+  try { const raw = JSON.parse(await file.text()); data = clean(raw); if (!raw.rules) data.rules = db.rules; if (!raw.cats) data.cats = db.cats; if (!raw.events) data.events = db.events; } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
   if (!confirm(`Restaurar ${data.tasks.length} tarefas, ${data.expenses.length} gastos e ${data.workouts.length} treinos? Isso substitui os dados atuais${auth ? ' em todos os seus aparelhos' : meta.uid ? ' e, quando você entrar na conta, os dos outros aparelhos' : ''}.`)) return;
   db = data; locked = false; $('#dlg').close(); save(); toast('Backup restaurado');
 });
@@ -658,7 +674,11 @@ addEventListener('storage', e => {
 });
 addEventListener('pageshow', e => { const t = e.persisted && localStorage.getItem(KEY); if (t) adopt(t); });
 
-render();
-startSync();
+// Chamada pelo último arquivo, quando todos já carregaram.
+function startApp() {
+  render();
+  startSync();
+  freshLink();
+}
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

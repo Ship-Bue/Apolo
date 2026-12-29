@@ -17,19 +17,21 @@ function flat(d) {
   if (d.budget) m['settings|budget'] = { cents: d.budget };
   for (const r of d.rules) m[`settings|${r.id}`] = r;
   for (const c of d.cats) m[`settings|${c.id}`] = c;
+  for (const e of d.events) m[`settings|${e.id}`] = e;
   return m;
 }
 function unflat(m) {
   const d = empty();
   for (const k of Object.keys(m).sort()) {
     const kind = k.slice(0, k.indexOf('|'));
-    if (kind === 'settings') { if (k === 'settings|budget') d.budget = m[k].cents; else (k.startsWith('settings|c-') ? d.cats : d.rules).push(m[k]); } else d[kind].push(m[k]);
+    if (kind === 'settings') { if (k === 'settings|budget') d.budget = m[k].cents; else (k.startsWith('settings|c-') ? d.cats : k.startsWith('settings|e-') ? d.events : d.rules).push(m[k]); } else d[kind].push(m[k]);
   }
   return clean(d);
 }
 // Item vindo da nuvem no formato do app, ou null se for inválido.
 function cleanItem(kind, data) {
   try {
+    if (kind === 'settings' && data.title) return cleanEvent(data);
     if (kind === 'settings' && data.match) return clean({ ...empty(), rules: [data] }).rules[0] || null;
     if (kind === 'settings' && data.name) return clean({ ...empty(), cats: [data] }).cats[0] || null;
     if (kind === 'settings') return Number.isSafeInteger(data.cents) && data.cents > 0 ? { cents: data.cents } : null;
@@ -59,7 +61,7 @@ function merge3(base, loc, rem) {
   // Carga só vale para exercício feito.
   if (out.loads && !out.finished) out.loads = Object.fromEntries(Object.entries(out.loads).filter(([x]) => out.checked.includes(x)));
   // Tarefa única concluída num aparelho e mudada de dia no outro: a conclusão vai para o novo dia.
-  if (base?.repeat === 'none' && out.repeat === 'none' && !base.done.length && out.done.length && !out.done.includes(out.date)) out.done = [out.date];
+  if (base?.done && base.repeat === 'none' && out.repeat === 'none' && !base.done.length && out.done.length && !out.done.includes(out.date)) out.done = [out.date];
   return out;
 }
 function mergeExercises(base, loc, rem) {
@@ -84,12 +86,12 @@ function pending() {
   return out;
 }
 
-async function api(path, { method = 'GET', body, token, headers } = {}) {
+async function api(path, { method = 'GET', body, token, headers, wait = 15000 } = {}) {
   let r;
   try {
-    r = await fetch(CLOUD.url + path, { method, cache: 'no-store', signal: AbortSignal.timeout(15000), body: body && JSON.stringify(body),
+    r = await fetch(CLOUD.url + path, { method, cache: 'no-store', signal: AbortSignal.timeout(wait), body: body && JSON.stringify(body),
       headers: { apikey: CLOUD.key, 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }), ...headers } });
-  } catch { throw Object.assign(new Error('Sem conexão com o servidor'), { offline: true }); }
+  } catch (e) { throw Object.assign(new Error('Sem conexão com o servidor'), { offline: true, slow: e.name === 'TimeoutError' }); }
   const text = await r.text();
   let j = null; try { j = JSON.parse(text); } catch {}
   if (!r.ok) throw Object.assign(new Error(j?.msg || j?.message || `Erro ${r.status}`), { status: r.status, code: j?.error_code || j?.code });
@@ -183,7 +185,7 @@ function loginView() {
 function enter(j) {
   if (meta.uid && meta.uid !== j.user.id) {
     if (!confirm('Este aparelho tem dados de outra conta' + (pending().length ? `, com ${pending().length} alterações que ainda não foram enviadas e serão PERDIDAS` : '') + '. Remover esses dados daqui e entrar com esta conta?')) return;
-    db = empty(); meta = newMeta();
+    db = empty(); meta = newMeta(); saveLink(null);
   }
   keepSession(j); localStorage.removeItem(LOCAL_ONLY);
   meta.uid = j.user.id; persist(); authMode = 'login'; status = ''; render(); sync();
@@ -218,7 +220,7 @@ async function logout() {
   const n = pending().length;
   if (n && !confirm(`${n} alterações ainda não foram enviadas e serão PERDIDAS. Sair mesmo assim?`)) return;
   const t = auth?.access;
-  setAuth(null); db = empty(); meta = newMeta(); status = ''; persist();
+  setAuth(null); saveLink(null); db = empty(); meta = newMeta(); status = ''; persist();
   $('#dlg').close(); render();
   if (t) api('/auth/v1/logout?scope=local', { method: 'POST', token: t }).catch(() => {});
 }
