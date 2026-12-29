@@ -92,79 +92,109 @@ const tasksOn = d => db.tasks.filter(t => occurs(t, d)).sort((a, b) =>
 const t2 = (t, d) => t.done.includes(d) ? 1 : 0;
 const spent = list => list.reduce((s, e) => s + e.cents, 0);
 const sessionOf = (id, d) => db.sessions.find(s => s.workoutId === id && s.date === d);
-const exInfo = x => [x.sets && x.reps ? `${x.sets} × ${x.reps}` : x.sets ? `${x.sets} séries` : x.reps ? `${x.reps} reps` : '', x.load].filter(Boolean).join(' · ');
+const exInfo = x => [x.sets && x.reps ? `${x.sets} × ${x.reps}` : x.sets ? `${x.sets} séries` : x.reps ? `${x.reps} reps` : '', x.load].filter(Boolean).join(', ');
 
-const head = title => `<header><h1>${esc(title)}</h1><button class="icon" data-act="settings" aria-label="Ajustes e backup">⚙︎</button></header>`;
-const navBar = (label, act) => `<div class="nav"><button class="icon" data-act="${act}" data-n="-1" aria-label="Anterior">‹</button><b>${esc(label)}</b><button class="icon" data-act="${act}" data-n="1" aria-label="Próximo">›</button></div>`;
+const ICON = { prev: 'M15 4l-8 8 8 8', next: 'M9 4l8 8-8 8', gear: 'M3 7h10M19 7h2M3 17h2M11 17h10M16 4v6M8 14v6' };
+const icon = (name, act, label, n = '') => `<button class="icon" data-act="${act}" data-n="${n}" aria-label="${label}"><svg viewBox="0 0 24 24"><path d="${ICON[name]}"/></svg></button>`;
+// p: progresso mostrado na linha sob o título, de 0 a 1; null esconde a linha.
+const hero = (word, p, label, act, sum = '', art = false) => `<header class="hero ${art ? 'art' : ''}"><div class="bar"><b>${esc(label)}</b>${act === 'day' && day !== today() ? '<button class="icon" data-act="goToday"><b>Hoje</b></button>' : ''}${icon('prev', act, 'Anterior', -1)}${icon('next', act, 'Próximo', 1)}${icon('gear', 'settings', 'Ajustes e backup')}</div>
+  <h1 class="word">${esc(cap(String(word)))}</h1>${sum}${p === null ? '' : `<div class="rise" data-p="${p}"><i></i></div>`}</header>`;
+const dayMonth = s => parse(s).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' });
+const weekday = s => parse(s).toLocaleDateString('pt-BR', { weekday: 'long' }).split('-')[0];
 
 function taskList(d) {
   const list = tasksOn(d);
-  if (!list.length) return '<p class="mute">Nenhuma tarefa neste dia.</p>';
-  return `<div class="card list">${list.map(t => `<div class="row ${t2(t, d) ? 'done' : ''}">
+  if (!list.length) return '<p class="empty">Nada marcado. Escreva uma tarefa acima.</p>';
+  return `<div class="rows">${list.map(t => `<div class="row ${t2(t, d) ? 'done' : ''}">
     <input class="check" type="checkbox" data-act="done" data-id="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}" ${t2(t, d) ? 'checked' : ''}>
-    <button class="grow" data-act="task" data-id="${esc(t.id)}">${esc(t.title)}${t.time || t.repeat !== 'none' ? `<small>${esc([t.time, { daily: 'Todo dia', weekly: 'Toda semana' }[t.repeat]].filter(Boolean).join(' · '))}</small>` : ''}</button></div>`).join('')}</div>`;
+    <button class="grow" data-act="task" data-id="${esc(t.id)}"><span class="what">${esc(t.title)}</span>${t.time || t.repeat !== 'none' ? `<small>${esc([t.time, { daily: 'todo dia', weekly: 'toda semana' }[t.repeat]].filter(Boolean).join(', '))}</small>` : ''}</button></div>`).join('')}</div>`;
 }
 function expenseList(list, showDate) {
-  return `<div class="card list">${list.map(e => `<button class="row full" data-act="expense" data-id="${esc(e.id)}">
-    <span class="grow">${esc(e.desc || e.cat)}<small>${esc([showDate && shortDate(e.date), e.desc && e.cat].filter(Boolean).join(' · '))}</small></span><span class="num">${money(e.cents)}</span></button>`).join('')}</div>`;
+  return `<div class="rows">${list.map(e => `<button class="row" data-act="expense" data-id="${esc(e.id)}">
+    <span class="grow">${esc(e.desc || e.cat)}<small>${esc([showDate && shortDate(e.date), e.desc && e.cat].filter(Boolean).join(', '))}</small></span><span class="num">${money(e.cents)}</span></button>`).join('')}</div>`;
 }
-const quick = '<form class="quick" data-form="quick"><input name="title" maxlength="200" placeholder="Nova tarefa" aria-label="Nova tarefa" autocomplete="off" required><button class="btn" aria-label="Adicionar tarefa">+</button></form>';
+const quick = '<form class="quick" data-form="quick"><input name="title" maxlength="200" placeholder="Nova tarefa" aria-label="Nova tarefa" autocomplete="off" enterkeyhint="done" required><button class="btn" aria-label="Adicionar tarefa">+</button></form>';
 
 const views = {
   hoje() {
     const list = tasksOn(day), ok = list.filter(t => t2(t, day)).length;
     const ws = db.workouts.filter(w => w.days.includes(parse(day).getDay()));
     const ex = db.expenses.filter(e => e.date === day);
-    return head(day === today() ? 'Hoje' : 'Afazeres') + navBar(longDate(day), 'day') +
-      (day !== today() ? '<button class="btn sec full" data-act="goToday">Voltar para hoje</button><p></p>' : '') +
-      (list.length ? `<div class="card"><b>${ok} de ${list.length} concluídas</b><progress max="${list.length}" value="${ok}"></progress></div>` : '') +
-      quick + taskList(day) +
-      '<h2>Resumo do dia</h2><div class="card list">' +
-      (ws.map(w => `<button class="row full" data-act="tab" data-id="treino"><span class="grow">${esc(w.name)}<small>Treino do dia</small></span><span class="mute">${sessionOf(w.id, day)?.finished ? 'Feito ✓' : 'Pendente'}</span></button>`).join('') ||
-        '<div class="row"><span class="grow">Sem treino marcado</span></div>') +
-      `<button class="row full" data-act="newExpense"><span class="grow">Gastos do dia<small>Toque para lançar</small></span><span class="num">${money(spent(ex))}</span></button></div>`;
+    return hero(weekday(day), list.length ? ok / list.length : null, dayMonth(day), 'day',
+      `<p class="sum">${!list.length ? 'Dia livre' : ok === list.length ? 'Tudo feito' : `${ok} de ${list.length} feitas`}</p>`, true) +
+      quick + taskList(day) + '<h2>Também no dia</h2><div class="rows">' +
+      ws.map(w => `<button class="row" data-act="tab" data-id="treino"><span class="grow">${esc(w.name)}</span><span class="${sessionOf(w.id, day)?.finished ? 'mute' : 'go'}">${sessionOf(w.id, day)?.finished ? 'Treino feito' : 'Treinar'}</span></button>`).join('') +
+      `<button class="row" data-act="newExpense"><span class="grow">Gastos<small>Toque para lançar</small></span><span class="num">${money(spent(ex))}</span></button></div>`;
   },
   calendario() {
     const first = parse(month + '-01'), n = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
     let cells = WD.map(w => `<span>${w}</span>`).join('') + '<i></i>'.repeat(first.getDay());
     for (let i = 1; i <= n; i++) {
       const d = `${month}-${String(i).padStart(2, '0')}`;
-      const dots = [tasksOn(d).length && ['', 'tarefas'], db.expenses.some(e => e.date === d) && ['g', 'gastos'], db.sessions.some(s => s.date === d && s.finished) && ['t', 'treino feito']].filter(Boolean);
-      cells += `<button class="day ${d === today() ? 'today' : ''} ${d === day ? 'sel' : ''}" data-act="pick" data-id="${d}" aria-pressed="${d === day}" aria-label="${esc([longDate(d), ...dots.map(x => x[1])].join(', '))}">${i}<div class="dots">${dots.map(x => `<i class="${x[0]}"></i>`).join('')}</div></button>`;
+      const marks = [tasksOn(d).length && ['', 'tarefas'], db.expenses.some(e => e.date === d) && ['g', 'gastos'], db.sessions.some(s => s.date === d && s.finished) && ['t', 'treino feito']].filter(Boolean);
+      cells += `<button class="day ${d === today() ? 'today' : ''} ${d === day ? 'sel' : ''}" data-act="pick" data-id="${d}" aria-pressed="${d === day}" aria-label="${esc([longDate(d), ...marks.map(x => x[1])].join(', '))}">${i}<div class="marks">${marks.map(x => `<i class="m ${x[0]}"></i>`).join('')}</div></button>`;
     }
     const ex = db.expenses.filter(e => e.date === day), done = db.sessions.filter(s => s.date === day && s.finished);
-    return head('Calendário') + navBar(monthName(month), 'month') +
-      `<div class="card"><div class="cal">${cells}</div><div class="key mute"><span><i></i>Tarefas</span><span><i class="g"></i>Gastos</span><span><i class="t"></i>Treino</span></div></div>` +
+    return hero(first.toLocaleDateString('pt-BR', { month: 'long' }), null, first.getFullYear(), 'month') +
+      `<div class="cal">${cells}</div><div class="key mute"><span><i class="m"></i>Tarefas</span><span><i class="m g"></i>Gastos</span><span><i class="m t"></i>Treino</span></div>` +
       `<h2>${esc(longDate(day))}</h2>` + quick + taskList(day) +
-      (done.length ? `<h2>Treino</h2><div class="card">${done.map(s => `${esc(s.name)} ✓`).join('<br>')}</div>` : '') +
-      (ex.length ? `<h2>Gastos: ${money(spent(ex))}</h2>` + expenseList(ex) : '');
+      (done.length ? `<h2>Treino feito</h2>${done.map(s => `<p class="sum">${esc(s.name)}</p>`).join('')}` : '') +
+      (ex.length ? `<h2>Gastos, ${money(spent(ex))}</h2>` + expenseList(ex) : '');
   },
   gastos() {
     const list = db.expenses.filter(e => e.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
     const total = spent(list), left = db.budget - total;
     const cats = CATS.map(c => [c, spent(list.filter(e => e.cat === c))]).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
-    return head('Gastos') + navBar(monthName(month), 'month') +
-      `<div class="card"><span class="mute">Total do mês</span><div class="big">${money(total)}</div>` +
-      (db.budget ? `<progress class="${left < 0 ? 'bad' : ''}" max="${db.budget}" value="${Math.min(total, db.budget)}"></progress><p class="${left < 0 ? 'over' : 'mute'}">${left < 0 ? `${money(-left)} acima do limite` : `Restam ${money(left)}`} de ${money(db.budget)}</p>` : '') +
-      `<button class="btn sec full" data-act="budget">${db.budget ? 'Alterar limite mensal' : 'Definir limite mensal'}</button></div>` +
-      '<button class="btn full" data-act="newExpense">Adicionar gasto</button>' +
-      (cats.length ? `<h2>Por categoria</h2><div class="card">${cats.map(([c, v]) => `<div class="nav"><span>${c}</span><span class="num">${money(v)}</span></div><progress max="${total}" value="${v}" aria-label="${c}"></progress>`).join('')}</div>` : '') +
-      '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="mute">Nenhum gasto neste mês.</p>');
+    return hero((total / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }), db.budget ? Math.min(total / db.budget, 1) : null, monthName(month), 'month',
+      `<p class="${db.budget && left < 0 ? 'over' : 'sum'}">${!db.budget ? 'reais gastos no mês' : left < 0 ? `${money(-left)} acima do limite de ${money(db.budget)}` : `reais gastos. Restam ${money(left)} de ${money(db.budget)}`}</p>`) +
+      '<div class="gap"></div><button class="btn full" data-act="newExpense">Adicionar gasto</button>' +
+      `<button class="btn del full" data-act="budget">${db.budget ? 'Alterar limite mensal' : 'Definir limite mensal'}</button>` +
+      (cats.length ? `<h2>Para onde foi</h2>${cats.map(([c, v]) => `<div class="cat"><span>${c}</span><span class="num">${money(v)}</span></div><progress max="${total}" value="${v}" aria-label="${c}"></progress>`).join('')}` : '') +
+      '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="empty">Nenhum gasto neste mês.</p>');
   },
   treino() {
     const wd = parse(day).getDay();
     const list = [...db.workouts].sort((a, b) => b.days.includes(wd) - a.days.includes(wd));
     const hist = db.sessions.filter(s => s.finished).sort((a, b) => b.date.localeCompare(a.date));
-    return head('Treino') + navBar(longDate(day), 'day') + (list.length ? '' : '<div class="card"><b>Monte seu primeiro treino</b><p class="mute">Escolha os dias da semana e cadastre os exercícios com séries, repetições e carga.</p></div>') +
+    const mine = list.filter(w => w.days.includes(wd)), all = mine.reduce((n, w) => n + w.exercises.length, 0);
+    const ok = mine.reduce((n, w) => { const s = sessionOf(w.id, day); return n + (s?.finished ? w.exercises.length : w.exercises.filter(x => s?.checked.includes(x.id)).length); }, 0);
+    return hero('treino', all ? ok / all : null, `${WD[wd]}, ${dayMonth(day)}`, 'day',
+      `<p class="sum">${!list.length ? 'Escolha os dias e cadastre os exercícios.' : !all ? 'Nenhum treino marcado para este dia' : ok === all ? 'Treino feito' : `${ok} de ${all} exercícios`}</p>`) +
       list.map(w => {
         const s = sessionOf(w.id, day);
-        return `<div class="card"><header><div><b>${esc(w.name)}</b><div class="mute">${w.days.includes(wd) ? 'Treino do dia · ' : ''}${w.days.map(d => WD[d]).join(', ') || 'Sem dia fixo'}</div></div><button class="btn sec" data-act="workout" data-id="${esc(w.id)}">Editar</button></header>` +
-          w.exercises.map(x => `<label class="row ${s?.checked.includes(x.id) ? 'done' : ''}"><input class="check" type="checkbox" data-act="exDone" data-id="${esc(w.id)}" data-x="${esc(x.id)}" ${s?.checked.includes(x.id) ? 'checked' : ''}><span class="grow">${esc(x.name)}<small>${esc(exInfo(x))}</small></span></label>`).join('') +
-          `<button class="btn full ${s?.finished ? 'sec' : ''}" data-act="finish" data-id="${esc(w.id)}">${s?.finished ? 'Concluído ✓ (desfazer)' : 'Concluir treino'}</button></div>`;
-      }).join('') + '<button class="btn sec full" data-act="newWorkout">Novo treino</button>' +
-      (hist.length ? `<h2>Histórico</h2><p class="mute">Treinos neste mês: ${hist.filter(s => s.date.startsWith(today().slice(0, 7))).length}</p><div class="card list">${hist.slice(0, 20).map(s => `<div class="row"><span class="grow">${esc(s.name)}</span><span class="mute">${shortDate(s.date)}</span></div>`).join('')}</div>` : '');
+        return `<section class="plan"><div class="head"><div class="grow"><h2>${esc(w.name)}</h2><span class="mute">${w.days.map(d => WD[d]).join(', ') || 'Sem dia fixo'}</span></div><button class="btn del" data-act="workout" data-id="${esc(w.id)}">Editar</button></div><div class="rows">` +
+          w.exercises.map(x => `<label class="row ${s?.checked.includes(x.id) ? 'done' : ''}"><input class="check" type="checkbox" data-act="exDone" data-id="${esc(w.id)}" data-x="${esc(x.id)}" ${s?.checked.includes(x.id) ? 'checked' : ''}><span class="grow"><span class="what">${esc(x.name)}</span><small>${esc(exInfo(x))}</small></span></label>`).join('') +
+          `</div><button class="btn full ${s?.finished ? 'sec' : ''}" data-act="finish" data-id="${esc(w.id)}">${s?.finished ? 'Desfazer conclusão' : 'Concluir treino'}</button></section>`;
+      }).join('') + `<div class="gap"></div><button class="btn full ${list.length ? 'sec' : ''}" data-act="newWorkout">Novo treino</button>` +
+      (hist.length ? `<h2>Histórico</h2><p class="mute">Treinos neste mês: ${hist.filter(s => s.date.startsWith(today().slice(0, 7))).length}</p><div class="rows">${hist.slice(0, 20).map(s => `<div class="row"><span class="grow">${esc(s.name)}</span><span class="mute">${shortDate(s.date)}</span></div>`).join('')}</div>` : '');
   },
 };
+
+// Diminui o título só quando ele não cabe na largura.
+function fitWord() {
+  const w = $('.word');
+  if (!w) return;
+  w.style.fontSize = '';
+  const room = w.parentElement.clientWidth, full = parseFloat(getComputedStyle(w).fontSize), width = w.getBoundingClientRect().width;
+  if (width > room) w.style.fontSize = Math.floor(full * room / width) + 'px';
+}
+let painted = { key: '', p: 0 };
+function paintWord() {
+  fitWord();
+  const line = $('.rise');
+  if (!line) { painted.key = ''; return; }
+  const p = +line.dataset.p, key = tab + (tab === 'gastos' ? month : day);
+  // Só anima quando o progresso muda na mesma tela.
+  const bar = line.firstChild;
+  bar.style.transition = 'none';
+  bar.style.transform = `scaleX(${painted.key === key ? painted.p : p})`;
+  bar.getBoundingClientRect();
+  bar.style.transition = '';
+  bar.style.transform = `scaleX(${p})`;
+  painted = { key, p };
+}
+addEventListener('resize', fitWord);
+document.fonts?.load('500 76px Grenze').then(fitWord, () => {});
 
 // Atualização vinda da nuvem: não perde o que está sendo digitado.
 function renderKeepingInput() {
@@ -176,9 +206,10 @@ function renderKeepingInput() {
 }
 function render() {
   $('#tabs').hidden = needLogin();
-  if (needLogin()) { $('#view').innerHTML = loginView(); return; }
-  $('#view').innerHTML = (locked ? '<div class="card over"><b>Não consegui ler os dados salvos.</b><p>Eles não foram apagados. Restaure um backup em Ajustes.</p></div>' : '') + views[tab]();
+  if (needLogin()) { $('#view').innerHTML = loginView(); paintWord(); return; }
+  $('#view').innerHTML = (locked ? '<div class="over"><b>Não consegui ler os dados salvos.</b><p>Eles não foram apagados. Restaure um backup em Ajustes.</p></div>' : '') + views[tab]();
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.id === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  paintWord();
 }
 
 let onSubmit = null, onDelete = null;
@@ -221,7 +252,7 @@ function editExpense(e) {
     if (e) Object.assign(e, v); else db.expenses.push({ id: uid(), ...v });
   }, e && (() => { if (!confirm('Excluir este gasto?')) return false; db.expenses = db.expenses.filter(x => x !== e); }));
 }
-const exRow = (x = { id: uid() }) => `<div class="ex" data-x="${esc(x.id)}"><div class="top"><input data-f="name" maxlength="100" value="${esc(x.name)}" placeholder="Exercício" aria-label="Exercício"><button type="button" class="icon" data-act="rmEx" aria-label="Remover exercício">✕</button></div>
+const exRow = (x = { id: uid() }) => `<div class="ex" data-x="${esc(x.id)}"><div class="top"><input data-f="name" maxlength="100" value="${esc(x.name)}" placeholder="Exercício" aria-label="Exercício"><button type="button" class="icon" data-act="rmEx" aria-label="Remover exercício"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button></div>
   <div class="three"><label>Séries<input data-f="sets" inputmode="numeric" maxlength="10" value="${esc(x.sets)}"></label><label>Reps<input data-f="reps" maxlength="15" value="${esc(x.reps)}"></label><label>Carga<input data-f="load" maxlength="20" value="${esc(x.load)}" placeholder="20 kg"></label></div></div>`;
 function editWorkout(w) {
   form(w ? 'Editar treino' : 'Novo treino', `<label>Nome<input name="name" maxlength="100" value="${esc(w?.name)}" placeholder="Treino A: peito e tríceps" required></label>

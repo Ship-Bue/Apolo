@@ -144,8 +144,8 @@ const authText = e => ERR[e.code] || e.message;
 function loginView() {
   const m = recovery ? 'nova' : authMode;
   const T = { login: ['Entrar', 'Entrar'], criar: ['Criar conta', 'Criar conta'], esqueci: ['Recuperar senha', 'Enviar link'], nova: ['Nova senha', 'Salvar senha'] }[m];
-  return `<div class="login"><img src="icons/icon-192.png" alt="" width="76" height="76"><h1>Apolo</h1><p class="mute">${esc(status && !auth ? status : 'Seus dados em todos os seus aparelhos.')}</p>
-    <form class="card" data-form="auth"><h2>${T[0]}</h2>
+  return `<div class="login"><header class="hero art"><div class="bar"></div><h1 class="word">Apolo</h1><p class="sum">${esc(status && !auth ? status : 'Seus dados em todos os seus aparelhos.')}</p></header>
+    <form data-form="auth"><h2>${T[0]}</h2>
     ${m === 'nova' ? '' : '<label>E-mail<input type="email" name="email" autocomplete="username" autocapitalize="none" required></label>'}
     ${m === 'esqueci' ? '' : `<label>Senha<input type="password" name="password" ${m === 'login' ? 'autocomplete="current-password"' : 'autocomplete="new-password" minlength="8"'} required></label>`}
     <p class="over" id="authErr" role="alert"></p><button class="btn full">${T[1]}</button></form>
@@ -194,8 +194,8 @@ async function logout() {
   if (t) api('/auth/v1/logout?scope=local', { method: 'POST', token: t }).catch(() => {});
 }
 const accountBox = () => !cloud ? '' : auth
-  ? `<div class="card"><b>${esc(auth.email)}</b><p class="mute" id="sync">${esc(status)}</p><button class="btn sec full" data-act="syncNow">Sincronizar agora</button><button class="btn del full" data-act="logout">Sair da conta</button></div>`
-  : '<div class="card"><p>Entre para usar os mesmos dados em todos os aparelhos.</p><button class="btn full" data-act="showLogin">Entrar ou criar conta</button></div>';
+  ? `<div class="account"><b>${esc(auth.email)}</b><p class="mute" id="sync">${esc(status)}</p><button class="btn sec full" data-act="syncNow">Sincronizar agora</button><button class="btn del full" data-act="logout">Sair da conta</button></div>`
+  : '<div class="account"><p>Entre para usar os mesmos dados em todos os aparelhos.</p><button class="btn full" data-act="showLogin">Entrar ou criar conta</button></div>';
 
 function startSync() {
   // Volta dos links de e-mail do Supabase (confirmação e troca de senha).
