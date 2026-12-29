@@ -61,6 +61,8 @@ progress::-webkit-progress-bar{background:var(--line)}
 progress::-webkit-progress-value{background:var(--ink)}
 progress::-moz-progress-bar{background:var(--ink)}
 .cat{display:flex;justify-content:space-between;gap:12px;margin-bottom:7px}
+.cat>:first-child{min-width:0;overflow-wrap:anywhere}
+.row>.mute{max-width:50%;overflow-wrap:anywhere;text-align:right}
 
 .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center;margin-top:20px}
 .cal span{font-size:13px;color:var(--mute);padding:4px 0}
@@ -119,6 +121,10 @@ label input,label select{margin-top:5px;color:var(--ink)}
 .account{margin-bottom:26px}
 #toast{position:fixed;left:18px;right:18px;max-width:584px;margin:auto;bottom:calc(76px + env(safe-area-inset-bottom));background:var(--ink);color:#000;font-weight:600;padding:13px 16px;clip-path:var(--chamfer);opacity:0;pointer-events:none;transition:opacity .15s}
 #toast.on{opacity:1}
+#toast.on.act{pointer-events:auto;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 16px}
+#toast button{min-height:44px;padding:0 4px;font-weight:600;text-decoration:underline;text-underline-offset:4px}
+#toast button:focus-visible{outline-color:#000;outline-offset:-4px}
+dialog .sub{font-size:24px;margin:26px 0 4px}
 .login .hero.art{min-height:calc(min(100vw,460px) + env(safe-area-inset-top))}
 .login form{margin-top:20px}
 .login h2{margin:0 0 12px}

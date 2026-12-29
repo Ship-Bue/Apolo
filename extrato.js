@@ -62,7 +62,7 @@ function shortMemo(text) {
 const GUESS = [
   ['Mercado', /mercad(?!o? ?(livre|pago))|atacad|carrefour|assai|hortifruti|sacolao|acougue|pao de acucar/],
   ['Transporte', /\buber(?! ?eats)|\b99 ?(app|pop|tax|\*)|\bposto\b|combustiv|ipiranga|\bshell\b|estaciona|pedagio|sem parar|\bmetro\b|\bcptm\b|onibus/],
-  ['Alimentação', /ifood|uber ?eats|restaurant|lanch|pizza|burger|padaria|\bbar\b|\bcafe\b|cafeteria|mcdonald|sorvet|acai|churrasc|\bpao\b|\bpaes\b|\balimen/],
+  ['Alimentação', /ifood|uber ?eats|restaurant|lanch|pizza|burger|padaria|\bbar\b|\bcafe\b|cafeteria|mcdonald|sorvet|acai|churrasc|\bpao\b|\bpaes\b|\balimen|panific/],
   ['Saúde', /farma|drogari|droga ?raia|drogasil|hospital|clinica|laborator|dentista|odonto|academia|smart ?fit/],
   ['Moradia', /aluguel|condominio|imobiliaria/],
   ['Contas', /energia|eletric|\benel\b|\bcpfl\b|cemig|copel|sabesp|sanepar|saneamento|\bvivo\b|telefonica|\bclaro\b|\btim\b|internet|telecom|seguro|\biof\b|tarifa|imposto|\bdas\b|\bipva\b|\biptu\b/],
@@ -98,9 +98,54 @@ function rulesList() {
   return `<h2>Filtros</h2>${list.length ? `<div class="rows">${show.map(r => `<button class="row" data-act="rule" data-id="${esc(r.id)}"><span class="grow">${esc(r.name || r.match)}${r.name ? `<small>${esc(r.match)}</small>` : ''}</span><span class="mute">${esc(r.cat)}</span></button>`).join('')}</div>` : '<p class="sum">Escolha a categoria de cada comércio, e os próximos extratos já vêm certos.</p>'}` +
     (list.length > show.length ? `<button class="btn del full" data-act="allRules">Ver todos (${list.length})</button>` : '') + '<button class="btn sec full" data-act="newRule">Adicionar filtro</button>';
 }
+// Categorias fixas, as criadas e as que só aparecem em algum gasto; "Outros" fica no fim.
+const NEW = '+';
+function allCats() {
+  const mine = [...new Set([...db.cats.map(c => c.name), ...db.expenses.map(e => e.cat), ...db.rules.map(r => r.cat)])];
+  return [...CATS.slice(0, -1), ...mine.filter(c => !CATS.includes(c) && c !== IGNORE).sort((a, b) => plain(a).localeCompare(plain(b))), 'Outros'];
+}
+const catOpts = (cur, more = []) => opts([...allCats().map(c => [c, c]), ...more, [NEW, '+ Nova categoria']], cur);
+const findCat = name => allCats().find(c => words(c) === words(name));
+const badCat = name => !plain(name).trim() ? 'Dê um nome à categoria' : [plain(IGNORE), NEW].includes(plain(name).trim()) ? 'Este nome não pode ser usado' : '';
+const addCat = name => { const c = { id: 'c-' + hash(words(name)), name: catName(name) }; db.cats = [...db.cats.filter(x => x.id !== c.id), c]; return c.name; };
+// "+ Nova categoria" escolhida em qualquer lista: cria na hora e já deixa selecionada.
+function pickNew(sel) {
+  const was = sel.dataset.was || sel.querySelector('option[selected]')?.value || CATS[0], name = locked ? null : prompt('Nome da nova categoria');
+  sel.value = was;
+  if (locked) return toast('Dados ilegíveis: restaure um backup antes de continuar');
+  if (name === null) return;
+  const bad = badCat(name);
+  if (bad) return alert(bad);
+  let cat = findCat(name);
+  if (!cat) {
+    cat = addCat(name); persist(); syncSoon();
+    for (const s of document.querySelectorAll('#dlg select')) { const o = s.querySelector(`option[value="${NEW}"]`); if (o) o.before(new Option(cat, cat)); }
+  }
+  sel.value = cat;
+}
+function catsList() {
+  const list = [...db.cats].sort((a, b) => plain(a.name).localeCompare(plain(b.name)));
+  return `<h2>Categorias</h2>${list.length ? `<div class="rows">${list.map(c => { const n = db.expenses.filter(e => e.cat === c.name).length; return `<button class="row" data-act="cat" data-id="${esc(c.id)}"><span class="grow">${esc(c.name)}</span><span class="mute">${n === 1 ? '1 gasto' : `${n} gastos`}</span></button>`; }).join('')}</div>` : '<p class="sum">Crie as suas, além das que já vêm prontas.</p>'}<button class="btn sec full" data-act="newCat">Adicionar categoria</button>`;
+}
+function editCat(c) {
+  const move = to => { for (const x of [...db.expenses, ...db.rules]) if (x.cat === c.name) x.cat = to; db.cats = db.cats.filter(x => x.id !== c.id); };
+  form(c ? 'Editar categoria' : 'Nova categoria', `<label>Nome<input name="name" maxlength="40" value="${esc(c?.name)}" placeholder="Ex.: Pets" autocomplete="off" required></label>`,
+  f => {
+    const bad = badCat(f.name), same = findCat(f.name);
+    if (bad) return bad;
+    if (same && same !== c?.name && (c || CATS.includes(same) || db.cats.some(x => x.name === same))) return `A categoria "${same}" já existe`;
+    if (c) move(catName(f.name));
+    addCat(f.name); toast('Categoria salva');
+  }, c && (() => {
+    const n = db.expenses.filter(e => e.cat === c.name).length, k = db.rules.filter(r => r.cat === c.name).length;
+    const what = [n && (n > 1 ? `${n} gastos` : '1 gasto'), k && (k > 1 ? `${k} filtros` : '1 filtro')].filter(Boolean).join(' e ');
+    if (!confirm(`Excluir a categoria "${c.name}"?${what ? ` ${what} ${n + k > 1 ? 'vão' : 'vai'} para Outros.` : ''}`)) return false;
+    move('Outros');
+  }));
+}
 function editRule(r) {
   form(r ? 'Editar filtro' : 'Novo filtro', `<label>Quando o nome tiver<input name="match" maxlength="200" value="${esc(r?.match)}" placeholder="Ex.: Padaria Central" autocomplete="off" required></label>
-    <label>Usar a categoria<select name="cat">${opts([...CATS.map(c => [c, c]), [IGNORE, 'Ignorar (vem desmarcado no extrato)']], r?.cat || CATS[0])}</select></label>
+    <label>Usar a categoria<select name="cat">${catOpts(r?.cat || CATS[0], [[IGNORE, 'Ignorar (vem desmarcado no extrato)']])}</select></label>
     <label>Mostrar como<input name="name" maxlength="60" value="${esc(r?.name)}" placeholder="Opcional" autocomplete="off"></label>`,
   f => {
     if (plain(f.match).trim().length < 2) return 'Escreva pelo menos 2 letras do nome';
@@ -109,6 +154,41 @@ function editRule(r) {
     if (old.length && confirm(`Mudar também ${plural(old.length)} já ${old.length > 1 ? 'feitos' : 'feito'} para "${now.cat}"?`)) for (const e of old) e.cat = now.cat;
     toast('Filtro salvo');
   }, r && (() => { if (!confirm('Excluir este filtro? Os lançamentos já feitos não mudam.')) return false; db.rules = db.rules.filter(x => x.id !== r.id); }));
+}
+// Apagar gastos de uma vez: só o mês aberto ou todos. Filtros, categorias e limite ficam.
+let wiped = null;
+const wipeList = id => id === 'all' ? db.expenses : db.expenses.filter(e => e.date.startsWith(id));
+const wipeText = l => `${l.length === 1 ? '1 gasto' : `${l.length} gastos`}, ${money(spent(l))}`;
+function wipeMenu() {
+  if (locked) return alert('Os dados deste aparelho não puderam ser lidos. Restaure um backup antes.');
+  if (!db.expenses.length) return alert('Não há gastos para apagar.');
+  const mine = wipeList(month), name = monthName(month).toLowerCase();
+  onSubmit = onDelete = null;
+  $('#dlg').close();
+  $('#dlg').innerHTML = `<h2 id="dlgT">Apagar gastos</h2><p>Filtros, categorias e limite mensal continuam salvos.</p>
+    <h2 class="sub">Só ${esc(name)}</h2><p class="mute">${mine.length ? wipeText(mine) : 'Nenhum gasto neste mês'}</p>${mine.length ? `<button class="btn sec full" data-act="wipeNow" data-id="${month}">Apagar ${esc(name)}</button>` : ''}
+    <h2 class="sub">Todos os meses</h2><p class="mute">${wipeText(db.expenses)}</p><button class="btn sec full" data-act="wipeNow" data-id="all">Apagar todos os gastos</button>
+    <button class="btn del full" data-act="close">Cancelar</button>`;
+  $('#dlg').showModal();
+}
+function wipe(id) {
+  const list = wipeList(id);
+  if (!list.length || !confirm(`Apagar ${id === 'all' ? 'TODOS os gastos, de todos os meses' : `os gastos de ${monthName(id).toLowerCase()}`} (${wipeText(list)})?${auth || meta.uid ? ' Eles somem de todos os seus aparelhos.' : ''}`)) return;
+  const gone = new Set(list);
+  wiped = { list, uid: meta.uid };
+  db.expenses = db.expenses.filter(e => !gone.has(e));
+  $('#dlg').close(); save();
+  toast(list.length === 1 ? '1 gasto apagado' : `${list.length} gastos apagados`);
+  const t = $('#toast');
+  t.insertAdjacentHTML('beforeend', '<button data-act="undo">Desfazer</button>'); t.classList.add('act');
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.classList.remove('on', 'act'); wiped = null; }, 10000);
+}
+function undoWipe() {
+  const w = wiped; wiped = null;
+  if (!w || w.uid !== meta.uid) return toast('Não dá mais para desfazer');
+  const have = new Set(db.expenses.map(e => e.id));
+  db.expenses.push(...w.list.filter(e => !have.has(e.id)));
+  save(); toast('Gastos de volta');
 }
 // Por que um lançamento vem desmarcado, ou '' se for um gasto comum.
 function skipWhy(r) {
@@ -135,10 +215,15 @@ function reviewStatement(all, bad) {
   });
   const old = out.length - list.length;
   const notes = [old && `${old} já ${old > 1 ? 'tinham sido importados' : 'tinha sido importado'}.`, bad && `${bad} não ${bad > 1 ? 'puderam ser lidos' : 'pôde ser lido'}.`].filter(Boolean).join(' ');
-  if (!list.length) return alert(`Nenhum gasto novo neste extrato. ${notes}`.trim());
+  if (!list.length) {
+    // Diz em que mês eles estão e abre o mais recente: a fatura costuma ser de meses anteriores.
+    const months = [...new Set(db.expenses.filter(e => ids.has(e.id)).map(e => e.date.slice(0, 7)))].sort();
+    if (months.length) { month = months[months.length - 1]; day = month === today().slice(0, 7) ? today() : month + '-01'; render(); }
+    return alert(`Nenhum gasto novo neste extrato. ${notes}${months.length ? ` Veja em ${months.map(m => monthName(m).toLowerCase()).join(' e ')}.` : ''}`.trim());
+  }
   form('Importar extrato', `<p class="mute">Confira antes de adicionar. ${esc(notes)}</p><div class="rows stmt">${list.map((x, i) => `<div class="row"><div class="grow">
       <label class="pick"><input class="check" type="checkbox" name="on${i}" data-cents="${x.cents}" ${x.why ? '' : 'checked'}><span class="grow"><span class="what">${esc(showDesc(x.desc) || 'Sem descrição')}</span><small>${esc([shortDate(x.date), x.why].filter(Boolean).join(', '))}</small></span><span class="num">${money(x.cents)}</span></label>
-      <select name="cat${i}" aria-label="${esc(`Categoria de ${x.desc || 'gasto'}`)}">${opts(CATS.map(c => [c, c]), x.cat)}</select></div></div>`).join('')}</div>` +
+      <select name="cat${i}" aria-label="${esc(`Categoria de ${x.desc || 'gasto'}`)}">${catOpts(x.cat)}</select></div></div>`).join('')}</div>` +
     (back.length ? `<p class="mute log">Estornos neste extrato, que não são descontados: ${esc(back.map(r => `${shortMemo(r.text)} (${money(r.value)})`).join('; '))}. Se a compra já foi lançada, exclua.</p>` : '') +
     '<p id="stmtSum" class="sum" role="status"></p>',
   f => {
@@ -156,6 +241,7 @@ function reviewStatement(all, bad) {
   stmtTotal();
 }
 document.addEventListener('change', e => {
+  if (e.target.matches('#dlg select')) { if (e.target.value === NEW) pickNew(e.target); e.target.dataset.was = e.target.value; }
   const row = e.target.closest('.stmt .row');
   if (!row) return;
   // Trocar a categoria vale para os outros itens do mesmo comércio na lista.

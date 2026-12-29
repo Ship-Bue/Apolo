@@ -27,8 +27,11 @@ function cents(text) {
   return /^\d{1,9}(\.\d{1,2})?$/.test(s) ? Math.round(Number(s) * 100) : null;
 }
 
+// O nome é guardado mesmo se este aparelho ainda não conhece a categoria.
+const catName = v => typeof v === 'string' ? v.trim().slice(0, 40) : '';
+const amountText = c => (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && iso(parse(v)) === v;
-const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], rules: [], budget: 0 });
+const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], rules: [], cats: [], budget: 0 });
 
 // Aceita só o formato conhecido; lança erro se o arquivo não servir.
 function clean(raw) {
@@ -42,8 +45,10 @@ function clean(raw) {
     version: 1,
     budget: amount(raw.budget) ? raw.budget : 0,
     // Filtros de categoria. Opcional: dados antigos não têm; um filtro estragado é só descartado.
-    rules: [...new Map((Array.isArray(raw.rules) ? raw.rules : []).filter(x => x && /^r-\w+$/.test(x.id) && typeof x.match === 'string' && x.match.trim() && (CATS.includes(x.cat) || x.cat === IGNORE))
+    rules: [...new Map((Array.isArray(raw.rules) ? raw.rules : []).filter(x => x && /^r-\w+$/.test(x.id) && typeof x.match === 'string' && x.match.trim() && catName(x.cat))
       .map(x => [x.id, { id: x.id, match: x.match, cat: x.cat, name: typeof x.name === 'string' ? x.name : '' }])).values()],
+    // Categorias criadas pela pessoa, também opcionais.
+    cats: [...new Map((Array.isArray(raw.cats) ? raw.cats : []).filter(x => x && /^c-\w+$/.test(x.id) && catName(x.name)).map(x => [x.id, { id: x.id, name: catName(x.name) }])).values()],
     tasks: raw.tasks.map(year).map(t => {
       need(t.id && t.title && isDate(t.date));
       return { id: String(t.id), title: String(t.title), date: t.date, time: String(t.time || ''),
@@ -52,7 +57,7 @@ function clean(raw) {
     }),
     expenses: raw.expenses.map(year).map(e => {
       need(e.id && isDate(e.date) && amount(e.cents));
-      return { id: String(e.id), date: e.date, cents: e.cents, desc: String(e.desc || ''), cat: CATS.includes(e.cat) ? e.cat : 'Outros' };
+      return { id: String(e.id), date: e.date, cents: e.cents, desc: String(e.desc || ''), cat: catName(e.cat) || 'Outros' };
     }),
     workouts: raw.workouts.map(w => {
       need(w.id && w.name && Array.isArray(w.exercises));
@@ -68,13 +73,13 @@ function clean(raw) {
   };
 }
 
-const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 2 });
+const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 3 });
 // Um item estragado não pode travar o app: ele é separado, e o texto original fica guardado.
 function salvage(raw, text) {
   try { return clean(raw); } catch {}
   const out = empty(); let lost = 0;
   if (raw?.version !== 1) throw new Error('formato inválido');
-  Object.assign(out, clean({ ...empty(), budget: raw.budget, rules: raw.rules }));
+  Object.assign(out, clean({ ...empty(), budget: raw.budget, rules: raw.rules, cats: raw.cats }));
   for (const k of ['tasks', 'expenses', 'workouts', 'sessions']) for (const x of raw[k]) {
     try { out[k].push(clean({ ...empty(), [k]: [x] })[k][0]); }
     catch { lost++; delete meta.shadow[k === 'sessions' ? `${k}|${x?.date}|${x?.workoutId}` : `${k}|${x?.id}`]; }
@@ -83,7 +88,7 @@ function salvage(raw, text) {
   return out;
 }
 let db = empty(), meta = newMeta(); // meta: o que já foi sincronizado; salvo junto com os dados
-const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 2 ? r.sync : { ...r.sync, cursor: 0, v: 2 }) : newMeta(); // versões sem filtros pulavam os da nuvem: relê uma vez
+const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 3 ? r.sync : { ...r.sync, cursor: 0, v: 3 }) : newMeta(); // versões antigas pulavam filtros e categorias da nuvem: relê uma vez
 let locked = false; // dados ilegíveis: não sobrescrever
 try {
   const saved = localStorage.getItem(KEY);
@@ -95,7 +100,7 @@ let tab = 'hoje', day = today(), month = day.slice(0, 7), lastToday = day;
 
 function toast(msg) {
   const t = $('#toast');
-  t.textContent = msg; t.classList.add('on');
+  t.textContent = msg; t.classList.remove('act'); t.classList.add('on');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3000);
 }
 function persist() {
@@ -193,13 +198,13 @@ const views = {
   gastos() {
     const list = db.expenses.filter(e => e.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
     const total = spent(list), left = db.budget - total;
-    const cats = CATS.map(c => [c, spent(list.filter(e => e.cat === c))]).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
+    const cats = allCats().map(c => [c, spent(list.filter(e => e.cat === c))]).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
     return hero((total / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }), db.budget ? Math.min(total / db.budget, 1) : null, monthName(month), 'month',
       `<p class="${db.budget && left < 0 ? 'over' : 'sum'}">${!db.budget ? 'reais gastos no mês' : left < 0 ? `${money(-left)} acima do limite de ${money(db.budget)}` : `reais gastos. Restam ${money(left)} de ${money(db.budget)}`}</p>`) +
       '<div class="gap"></div><button class="btn full" data-act="newExpense">Adicionar gasto</button><button class="btn sec full" data-act="statement">Importar extrato</button>' +
       `<button class="btn del full" data-act="budget">${db.budget ? 'Alterar limite mensal' : 'Definir limite mensal'}</button>` +
-      (cats.length ? `<h2>Para onde foi</h2>${cats.map(([c, v]) => `<div class="cat"><span>${c}</span><span class="num">${money(v)}</span></div><progress max="${total}" value="${v}" aria-label="${c}"></progress>`).join('')}` : '') +
-      rulesList() + '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="empty">Nenhum gasto neste mês.</p>');
+      (cats.length ? `<h2>Para onde foi</h2>${cats.map(([c, v]) => `<div class="cat"><span>${esc(c)}</span><span class="num">${money(v)}</span></div><progress max="${total}" value="${v}" aria-label="${esc(c)}"></progress>`).join('')}` : '') +
+      rulesList() + catsList() + '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="empty">Nenhum gasto neste mês.</p>');
   },
   treino() {
     const wd = parse(day).getDay();
@@ -298,9 +303,9 @@ function editTask(t) {
 }
 function editExpense(e) {
   const date = tab === 'gastos' ? (month === today().slice(0, 7) ? today() : month + '-01') : day;
-  form(e ? 'Editar gasto' : 'Novo gasto', `<label>Valor (R$)<input name="value" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${e ? (e.cents / 100).toFixed(2).replace('.', ',') : ''}" required></label>
+  form(e ? 'Editar gasto' : 'Novo gasto', `<label>Valor (R$)<input name="value" data-money inputmode="numeric" placeholder="0,00" autocomplete="off" value="${e ? amountText(e.cents) : ''}" required></label>
     <label>Descrição<input name="desc" maxlength="200" value="${esc(e?.desc)}" placeholder="Opcional"></label>
-    <div class="two"><label>Categoria<select name="cat">${opts(CATS.map(c => [c, c]), e?.cat || CATS[0])}</select></label><label>Data<input type="date" name="date" min="2000-01-01" max="2099-12-31" value="${esc(e?.date || date)}" required></label></div>`,
+    <div class="two"><label>Categoria<select name="cat">${catOpts(e?.cat || CATS[0])}</select></label><label>Data<input type="date" name="date" min="2000-01-01" max="2099-12-31" value="${esc(e?.date || date)}" required></label></div>`,
   f => {
     const c = cents(f.value);
     if (!c) return 'Digite um valor válido, como 25,90';
@@ -357,7 +362,7 @@ function editLoad(w, x) {
 function settings() {
   onSubmit = onDelete = null;
   $('#dlg').innerHTML = `<h2 id="dlgT">Ajustes e backup</h2>${accountBox()}<p>${auth ? 'Seus dados ficam neste aparelho e na sua conta.' : 'Seus dados ficam só neste aparelho.'} Exporte um backup de vez em quando e guarde em outro lugar.</p>
-    <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn del full" data-act="close">Fechar</button>`;
+    <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn sec full" data-act="wipe">Apagar gastos</button><button class="btn del full" data-act="close">Fechar</button>`;
   $('#dlg').showModal();
 }
 async function exportData() {
@@ -399,7 +404,7 @@ const acts = {
   task: d => editTask(db.tasks.find(x => x.id === d.id)),
   expense: d => editExpense(db.expenses.find(x => x.id === d.id)),
   newExpense: () => editExpense(),
-  budget: () => form('Limite mensal', `<label>Valor (R$), ou 0 para remover<input name="value" inputmode="decimal" autocomplete="off" value="${db.budget ? (db.budget / 100).toFixed(2).replace('.', ',') : ''}" required></label>`,
+  budget: () => form('Limite mensal', `<label>Valor (R$), ou 0 para remover<input name="value" data-money inputmode="numeric" placeholder="0,00" autocomplete="off" value="${db.budget ? amountText(db.budget) : ''}" required></label>`,
     f => { const c = cents(f.value); if (c === null) return 'Digite um valor válido'; db.budget = c; }),
   workout: d => editWorkout(db.workouts.find(x => x.id === d.id)),
   newWorkout: () => editWorkout(),
@@ -420,6 +425,11 @@ const acts = {
   noAccount: () => { localStorage.setItem(LOCAL_ONLY, '1'); render(); },
   showLogin: () => { localStorage.removeItem(LOCAL_ONLY); $('#dlg').close(); render(); },
   import: () => $('#file').click(),
+  wipe: () => wipeMenu(),
+  wipeNow: d => wipe(d.id),
+  undo: () => undoWipe(),
+  newCat: () => editCat(),
+  cat: d => editCat(db.cats.find(x => x.id === d.id)),
   newRule: () => editRule(),
   rule: d => editRule(db.rules.find(x => x.id === d.id)),
   allRules: () => { allRules = true; render(); },
@@ -430,6 +440,14 @@ const acts = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (el) acts[el.dataset.act](el.dataset, el);
+});
+// Valores em reais são digitados pelos centavos: 50 vira 0,50 e 5000 vira 50,00.
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (!el.matches('[data-money]')) return;
+  const pasted = e.inputType === 'insertFromPaste' && /[.,]/.test(el.value) ? cents(el.value) : null;
+  const n = pasted ?? Number(el.value.replace(/\D/g, '').slice(0, 11));
+  el.value = !/\d/.test(el.value) || (!n && e.inputType?.startsWith('delete')) ? '' : amountText(n);
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
@@ -449,7 +467,7 @@ $('#file').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
   let data;
-  try { const raw = JSON.parse(await file.text()); data = clean(raw); if (!raw.rules) data.rules = db.rules; } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
+  try { const raw = JSON.parse(await file.text()); data = clean(raw); if (!raw.rules) data.rules = db.rules; if (!raw.cats) data.cats = db.cats; } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
   if (!confirm(`Restaurar ${data.tasks.length} tarefas, ${data.expenses.length} gastos e ${data.workouts.length} treinos? Isso substitui os dados atuais${auth ? ' em todos os seus aparelhos' : meta.uid ? ' e, quando você entrar na conta, os dos outros aparelhos' : ''}.`)) return;
   db = data; locked = false; $('#dlg').close(); save(); toast('Backup restaurado');
 });

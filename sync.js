@@ -16,13 +16,14 @@ function flat(d) {
   for (const s of d.sessions) m[`sessions|${s.date}|${s.workoutId}`] = s;
   if (d.budget) m['settings|budget'] = { cents: d.budget };
   for (const r of d.rules) m[`settings|${r.id}`] = r;
+  for (const c of d.cats) m[`settings|${c.id}`] = c;
   return m;
 }
 function unflat(m) {
   const d = empty();
   for (const k of Object.keys(m).sort()) {
     const kind = k.slice(0, k.indexOf('|'));
-    if (kind === 'settings') { if (k === 'settings|budget') d.budget = m[k].cents; else d.rules.push(m[k]); } else d[kind].push(m[k]);
+    if (kind === 'settings') { if (k === 'settings|budget') d.budget = m[k].cents; else (k.startsWith('settings|c-') ? d.cats : d.rules).push(m[k]); } else d[kind].push(m[k]);
   }
   return clean(d);
 }
@@ -30,6 +31,7 @@ function unflat(m) {
 function cleanItem(kind, data) {
   try {
     if (kind === 'settings' && data.match) return clean({ ...empty(), rules: [data] }).rules[0] || null;
+    if (kind === 'settings' && data.name) return clean({ ...empty(), cats: [data] }).cats[0] || null;
     if (kind === 'settings') return Number.isSafeInteger(data.cents) && data.cents > 0 ? { cents: data.cents } : null;
     return clean({ ...empty(), [kind]: [data] })[kind][0];
   } catch { return null; }
