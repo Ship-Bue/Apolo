@@ -1,5 +1,5 @@
 // Ao alterar qualquer arquivo do app, aumente a versão para os aparelhos atualizarem.
-const CACHE = 'organizador-30';
+const CACHE = 'organizador-31';
 const FILES = ['./', 'index.html', 'style.css', 'config.js', 'sync.js', 'app.js', 'extrato.js', 'agenda.js', 'deslizar.js', 'fonts/grenze.woff2', 'fonts/geologica.woff2', 'img/cavaleiro.webp', 'manifest.webmanifest', 'icons/marca-180.png', 'icons/marca-192.png', 'icons/marca-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

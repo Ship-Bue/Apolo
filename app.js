@@ -361,6 +361,11 @@ document.addEventListener('touchend', drop, { passive: true });
 document.addEventListener('touchcancel', drop, { passive: true });
 // A gravura surge uma vez ao abrir o app e, ao rolar, anda mais devagar que o resto.
 const born = performance.now();
+// Tamanho da letra, escolhido em cada aparelho.
+const LETTER = 'organizador-letra', SIZES = [['0.9', 'Pequena'], ['1', 'Normal'], ['1.15', 'Grande'], ['1.3', 'Muito grande']];
+const letter = () => { const v = localStorage.getItem(LETTER); return SIZES.some(x => x[0] === v) ? v : '1'; };
+const setLetter = () => { document.documentElement.style.setProperty('--fs', letter()); fitWord(); };
+setLetter();
 // Sem escolha neste aparelho, o app segue a opção "Reduzir movimento" do sistema.
 const MOTION = 'organizador-animacoes', less = matchMedia('(prefers-reduced-motion: reduce)');
 const calm = () => less.matches && localStorage.getItem(MOTION) !== 'on';
@@ -368,6 +373,7 @@ const setMotion = () => { document.documentElement.classList.toggle('calm', calm
 const motionHint = () => !less.matches ? 'Este aparelho permite animações.' : calm() ? 'Este aparelho pede menos movimento, então elas estão desligadas.' : 'Ligadas, mesmo com a redução de movimento deste aparelho.';
 less.addEventListener('change', setMotion);
 document.addEventListener('change', e => {
+  if (e.target.id === 'letter') { localStorage.setItem(LETTER, e.target.value); return setLetter(); }
   if (e.target.id !== 'motion') return;
   e.target.value === 'on' ? localStorage.setItem(MOTION, 'on') : localStorage.removeItem(MOTION);
   setMotion(); $('#motionHint').textContent = motionHint();
@@ -516,7 +522,7 @@ function editLoad(w, x) {
 function settings() {
   onSubmit = onDelete = null;
   $('#dlg').innerHTML = `<h2 id="dlgT">Ajustes e backup</h2>${accountBox()}<p>${auth ? 'Seus dados ficam neste aparelho e na sua conta.' : 'Seus dados ficam só neste aparelho.'} Exporte um backup de vez em quando e guarde em outro lugar.</p>
-    <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn sec full" data-act="wipe">Apagar gastos</button><label class="motion">Animações<select id="motion">${opts([['auto', 'Seguir o aparelho'], ['on', 'Sempre ligadas']], localStorage.getItem(MOTION) === 'on' ? 'on' : 'auto')}</select></label><p id="motionHint" class="mute" role="status">${motionHint()}</p><button class="btn del full" data-act="close">Fechar</button>`;
+    <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn sec full" data-act="wipe">Apagar gastos</button><label class="motion">Tamanho da letra<select id="letter">${opts(SIZES, letter())}</select></label><label>Animações<select id="motion">${opts([['auto', 'Seguir o aparelho'], ['on', 'Sempre ligadas']], localStorage.getItem(MOTION) === 'on' ? 'on' : 'auto')}</select></label><p id="motionHint" class="mute" role="status">${motionHint()}</p><button class="btn del full" data-act="close">Fechar</button>`;
   $('#dlg').showModal();
 }
 async function exportData() {
