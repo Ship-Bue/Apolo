@@ -53,6 +53,9 @@ function merge3(base, loc, rem) {
       out[k] = [...new Set([...rem[k].filter(x => loc[k].includes(x) || !old.includes(x)), ...loc[k].filter(x => !old.includes(x))])].sort();
     } else out[k] = !base && k === 'finished' ? loc[k] || rem[k] : loc[k];
   }
+  // Repetição semanal sem os dias veio de uma versão antiga do app: mantém os daqui.
+  if (out.repeat === 'weekly' && !rem.days && loc.days) out.days = loc.days;
+  if (out.repeat && out.repeat !== 'weekly') delete out.days;
   // Carga só vale para exercício feito.
   if (out.loads && !out.finished) out.loads = Object.fromEntries(Object.entries(out.loads).filter(([x]) => out.checked.includes(x)));
   // Tarefa única concluída num aparelho e mudada de dia no outro: a conclusão vai para o novo dia.

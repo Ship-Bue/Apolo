@@ -30,6 +30,7 @@ function cents(text) {
 // O nome é guardado mesmo se este aparelho ainda não conhece a categoria.
 const catName = v => typeof v === 'string' ? v.trim().slice(0, 40) : '';
 const amountText = c => (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const weekDays = v => Array.isArray(v) ? [0, 1, 2, 3, 4, 5, 6].filter(i => v.includes(i)) : [];
 const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && iso(parse(v)) === v;
 const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], rules: [], cats: [], budget: 0 });
 
@@ -53,7 +54,9 @@ function clean(raw) {
       need(t.id && t.title && isDate(t.date));
       return { id: String(t.id), title: String(t.title), date: t.date, time: String(t.time || ''),
         repeat: ['daily', 'weekly'].includes(t.repeat) ? t.repeat : 'none',
-        until: isDate(t.until) ? t.until : '', done: (Array.isArray(t.done) ? t.done : []).filter(isDate) };
+        until: isDate(t.until) ? t.until : '', done: (Array.isArray(t.done) ? t.done : []).filter(isDate),
+        // Dias da semana escolhidos. Opcional: sem eles, vale o dia da semana da data.
+        ...(t.repeat === 'weekly' && weekDays(t.days).length && { days: weekDays(t.days) }) };
     }),
     expenses: raw.expenses.map(year).map(e => {
       need(e.id && isDate(e.date) && amount(e.cents));
@@ -73,7 +76,7 @@ function clean(raw) {
   };
 }
 
-const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 3 });
+const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 4 });
 // Um item estragado não pode travar o app: ele é separado, e o texto original fica guardado.
 function salvage(raw, text) {
   try { return clean(raw); } catch {}
@@ -88,7 +91,7 @@ function salvage(raw, text) {
   return out;
 }
 let db = empty(), meta = newMeta(); // meta: o que já foi sincronizado; salvo junto com os dados
-const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 3 ? r.sync : { ...r.sync, cursor: 0, v: 3 }) : newMeta(); // versões antigas pulavam filtros e categorias da nuvem: relê uma vez
+const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 4 ? r.sync : { ...r.sync, cursor: 0, v: 4 }) : newMeta(); // versões antigas perdiam filtros, categorias e dias da semana: relê uma vez
 let locked = false; // dados ilegíveis: não sobrescrever
 try {
   const saved = localStorage.getItem(KEY);
@@ -113,7 +116,26 @@ function save() {
 }
 
 const occurs = (t, d) => d >= t.date && (!t.until || d <= t.until) &&
-  (t.repeat === 'daily' || (t.repeat === 'weekly' ? parse(t.date).getDay() === parse(d).getDay() : t.date === d));
+  (t.repeat === 'daily' || (t.repeat === 'weekly' ? daysOf(t).includes(parse(d).getDay()) : t.date === d));
+const daysOf = t => t.days || [parse(t.date).getDay()];
+// "todo dia", "toda terça", "dias úteis" ou "seg, qua e sex".
+function repeatText(t) {
+  if (t.repeat === 'daily') return 'todo dia';
+  if (t.repeat !== 'weekly') return '';
+  const l = daysOf(t), n = l.map(i => WD[i].toLowerCase());
+  if (l.length === 1) return `${l[0] % 6 ? 'toda' : 'todo'} ${['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'][l[0]]}`;
+  if (l.join('') === '12345') return 'dias úteis';
+  return `${n.slice(0, -1).join(', ')} e ${n[n.length - 1]}`;
+}
+// Quantas vezes seguidas a tarefa foi feita até o dia d. Hoje ainda não feita não quebra a sequência.
+function streak(t, d) {
+  if (t.repeat === 'none' || d > today()) return 0;
+  const done = new Set(t.done); let n = 0;
+  if (d === today() && !done.has(d)) d = addDays(d, -1);
+  for (; d >= t.date; d = addDays(d, -1)) if (occurs(t, d)) { if (!done.has(d)) break; n++; }
+  return n;
+}
+const streakText = (t, d) => { const n = streak(t, d); return n < 2 ? '' : t.repeat === 'daily' ? `${n} dias seguidos` : `${n} vezes seguidas`; };
 const tasksOn = d => db.tasks.filter(t => occurs(t, d)).sort((a, b) =>
   t2(a, d) - t2(b, d) || (a.time || '99').localeCompare(b.time || '99'));
 const t2 = (t, d) => t.done.includes(d) ? 1 : 0;
@@ -152,7 +174,7 @@ function taskList(d) {
   if (!list.length) return '<p class="empty">Nada marcado. Escreva uma tarefa acima.</p>';
   return `<div class="rows">${list.map(t => `<div class="row ${t2(t, d) ? 'done' : ''}">
     <input class="check" type="checkbox" data-act="done" data-id="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}" ${t2(t, d) ? 'checked' : ''}>
-    <button class="grow" data-act="task" data-id="${esc(t.id)}"><span class="what">${esc(t.title)}</span>${t.time || t.repeat !== 'none' ? `<small>${esc([t.time, { daily: 'todo dia', weekly: 'toda semana' }[t.repeat]].filter(Boolean).join(', '))}</small>` : ''}</button></div>`).join('')}</div>`;
+    <button class="grow" data-act="task" data-id="${esc(t.id)}"><span class="what">${esc(t.title)}</span>${t.time || t.repeat !== 'none' ? `<small>${esc([t.time, repeatText(t), streakText(t, d)].filter(Boolean).join(', '))}</small>` : ''}</button></div>`).join('')}</div>`;
 }
 function expenseList(list, showDate) {
   return `<div class="rows">${list.map(e => `<button class="row" data-act="expense" data-id="${esc(e.id)}">
@@ -176,9 +198,10 @@ const views = {
     const ex = db.expenses.filter(e => e.date === day);
     return hero(weekday(day), list.length ? ok / list.length : null, dayMonth(day), 'day',
       `<p class="sum">${!list.length ? 'Dia livre' : ok === list.length ? 'Tudo feito' : `${ok} de ${list.length} feitas`}</p>`, true) +
-      quick + taskList(day) + (day === today() ? lateList() : '') + '<h2>Também no dia</h2><div class="rows">' +
+      quick + taskList(day) + (day === today() ? lateList() : '') +
+      `<div class="alsoGap"></div><section class="also ${alsoOpen ? 'on' : hinted ? '' : 'hint'}"><button class="pull" data-act="also" aria-expanded="${alsoOpen}" aria-controls="also" aria-label="Também no dia: treino e gastos"><svg viewBox="0 0 24 24"><path d="M5 15l7-7 7 7"/></svg></button><div id="also" ${alsoOpen ? '' : 'inert'}><h2>Também no dia</h2><div class="rows">` +
       ws.map(w => `<button class="row" data-act="tab" data-id="treino"><span class="grow">${esc(w.name)}</span><span class="${sessionOf(w.id, day)?.finished ? 'mute' : 'go'}">${sessionOf(w.id, day)?.finished ? 'Treino feito' : 'Treinar'}</span></button>`).join('') +
-      `<button class="row" data-act="newExpense"><span class="grow">Gastos<small>Toque para lançar</small></span><span class="num">${money(spent(ex))}</span></button></div>`;
+      `<button class="row" data-act="newExpense"><span class="grow">Gastos<small>Toque para lançar</small></span><span class="num">${money(spent(ex))}</span></button></div></div></section>`;
   },
   calendario() {
     const first = parse(month + '-01'), n = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
@@ -262,11 +285,110 @@ function renderKeepingInput() {
   if (now && text) now.value = text;
   if (now && focus) now.focus();
 }
+// "Também no dia" fica recolhido embaixo: abre com um toque na seta ou deslizando para cima.
+let alsoOpen = false;
+function setAlso(on, speed = 0, left = 0) {
+  alsoOpen = on;
+  const s = $('.also');
+  if (!s) return;
+  // Gesto rápido termina mais rápido e balança mais; toque na seta usa o tempo padrão do CSS.
+  const fast = speed > .3;
+  s.style.setProperty('--t', fast ? `${Math.round(Math.min(on ? 420 : 240, Math.max(on ? 200 : 140, left / speed * 2)))}ms` : '');
+  s.style.setProperty('--over', fast ? Math.min(1.6, 1.2 + speed * .15).toFixed(2) : '');
+  s.classList.remove('drag', 'hint'); s.style.transform = $('.pull svg').style.transform = '';
+  s.classList.toggle('on', on); $('#also').inert = !on;
+  $('.pull').setAttribute('aria-expanded', on);
+}
+// O painel acompanha o dedo; ao soltar, termina de abrir ou volta, conforme a distância e a velocidade.
+let swipe = null, dragEnd = 0;
+document.addEventListener('touchstart', e => {
+  const s = $('.also'), t = e.touches[0], inside = e.target.closest?.('.also');
+  swipe = null;
+  if (!s || e.touches.length > 1 || $('#dlg').open) return;
+  // Fora da seta, deslizar para cima só abre no fim da página: antes disso é rolagem normal.
+  const end = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+  if (alsoOpen ? inside && $('#also').contains(e.target) && $('#also').scrollTop > 0 : !inside && !end) return;
+  swipe = { x: t.clientX, y: t.clientY, open: alsoOpen, size: $('#also').offsetHeight, last: t.clientY, at: e.timeStamp, speed: 0, on: false };
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!swipe) return;
+  const t = e.touches[0], dy = t.clientY - swipe.y, s = $('.also');
+  if (!s || e.touches.length > 1) { if (swipe.on) setAlso(swipe.open); swipe = null; return; }
+  if (!swipe.on) {
+    if (Math.hypot(t.clientX - swipe.x, dy) < 6) return;
+    if (Math.abs(dy) < Math.abs(t.clientX - swipe.x) * 1.5 || dy > 0 !== swipe.open) { swipe = null; return; }
+    swipe.on = true; s.classList.remove('hint'); s.classList.add('drag');
+  }
+  if (e.cancelable) e.preventDefault();
+  const ms = e.timeStamp - swipe.at;
+  if (ms > 0) { swipe.speed = (t.clientY - swipe.last) / ms; swipe.last = t.clientY; swipe.at = e.timeStamp; }
+  let y = (swipe.open ? 0 : swipe.size) + dy;
+  y = Math.min(swipe.size, y < 0 ? y / 5 : y); // passou do topo: resiste
+  s.style.transform = `translateY(${y}px)`;
+  $('.pull svg').style.transform = `rotate(${180 * (1 - Math.max(0, y) / swipe.size)}deg)`;
+}, { passive: false });
+const drop = e => {
+  const w = swipe; swipe = null;
+  if (!w?.on) return;
+  dragEnd = performance.now();
+  const dy = e.changedTouches[0].clientY - w.y, speed = e.timeStamp - w.at > 80 ? 0 : w.speed;
+  const go = e.type === 'touchend' && (w.open ? 1 : -1) * dy > 0 && (Math.abs(speed) > .3 ? speed > 0 === w.open : Math.abs(dy) > w.size * .3);
+  const to = go ? !w.open : w.open, y = Math.min(w.size, Math.max(0, (w.open ? 0 : w.size) + dy));
+  setAlso(to, speed < 0 === to ? Math.abs(speed) : 0, to ? y : w.size - y);
+};
+document.addEventListener('touchend', drop, { passive: true });
+document.addEventListener('touchcancel', drop, { passive: true });
+// A gravura surge uma vez ao abrir o app e, ao rolar, anda mais devagar que o resto.
+const born = performance.now();
+// Sem escolha neste aparelho, o app segue a opção "Reduzir movimento" do sistema.
+const MOTION = 'organizador-animacoes', less = matchMedia('(prefers-reduced-motion: reduce)');
+const calm = () => less.matches && localStorage.getItem(MOTION) !== 'on';
+const setMotion = () => { document.documentElement.classList.toggle('calm', calm()); $('.hero.art')?.style.setProperty('--art', 'none'); slideArt(); };
+const motionHint = () => !less.matches ? 'Este aparelho permite animações.' : calm() ? 'Este aparelho pede menos movimento, então elas estão desligadas.' : 'Ligadas, mesmo com a redução de movimento deste aparelho.';
+less.addEventListener('change', setMotion);
+document.addEventListener('change', e => {
+  if (e.target.id !== 'motion') return;
+  e.target.value === 'on' ? localStorage.setItem(MOTION, 'on') : localStorage.removeItem(MOTION);
+  setMotion(); $('#motionHint').textContent = motionHint();
+});
+let sliding = false;
+function slideArt() {
+  sliding = false;
+  const h = $('.hero.art');
+  if (!h || calm()) return;
+  const y = Math.min(scrollY, 500);
+  h.style.setProperty('--art', y < 0 ? `scale(${(1 - y / h.offsetHeight).toFixed(4)})` : y ? `translateY(${(y * .35).toFixed(1)}px)` : 'none');
+}
+addEventListener('scroll', () => { if (!sliding) { sliding = true; requestAnimationFrame(slideArt); } }, { passive: true });
+setMotion();
+document.body.classList.add('arrive');
+setTimeout(() => document.body.classList.remove('arrive'), 1700);
+let hinted = false; // a seta dá um pulinho uma única vez, ao abrir o app
+// Marca um item, já salvo, e mostra o caminho: o X se desenha, o risco passa e a linha vai para o novo lugar.
+function check(change) {
+  const rows = () => new Map([...document.querySelectorAll('#view .row')].filter(el => el.querySelector('.check')).map(el => { const i = el.querySelector('.check'); return [`${i.dataset.id}|${i.dataset.x || ''}`, { el, on: el.classList.contains('done'), top: el.getBoundingClientRect().top }]; }));
+  const old = rows();
+  change(); save();
+  if (calm()) return;
+  const list = [...rows()].map(([k, now]) => ({ ...now, was: old.get(k) })), just = list.filter(x => x.was && x.on && !x.was.on);
+  for (const x of just) x.el.classList.add('just');
+  for (const { el, was, top } of list) {
+    const dy = was ? was.top - top : 0;
+    if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 300, delay: just.length ? 360 : 0, easing: 'cubic-bezier(.3,1.1,.4,1)', fill: 'backwards' });
+  }
+}
+const tabAt = id => [...document.querySelectorAll('#tabs button')].findIndex(b => b.dataset.id === id);
 function render() {
+  $('#view').classList.remove('enter', 'ahead', 'back'); // tela refeita no meio da entrada não recomeça a animação
   const f = document.activeElement?.closest?.('#view [data-act]')?.dataset, had = f && { ...f };
   $('#tabs').hidden = needLogin();
   if (needLogin()) { $('#view').innerHTML = loginView(); paintWord(); return; }
   $('#view').innerHTML = (locked ? '<div class="over"><b>Não consegui ler os dados salvos.</b><p>Eles não foram apagados. Restaure um backup em Ajustes.</p></div>' : '') + views[tab]();
+  $('#tabs').style.setProperty('--at', tabAt(tab));
+  // A tela pode ser refeita durante a entrada: a animação continua de onde estava.
+  $('.hero.art')?.style.setProperty('--born', `${Math.round(born - performance.now())}ms`);
+  slideArt();
+  if ($('.also')) setTimeout(() => { hinted = true; }, 2500);
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.id === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (had) [...document.querySelectorAll(`#view [data-act="${had.act}"]`)].find(e => e.dataset.id === had.id && e.dataset.x === had.x && e.dataset.n === had.n)?.focus({ preventScroll: true });
   paintWord();
@@ -283,14 +405,25 @@ const opts = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v 
 function editTask(t) {
   form('Editar tarefa', `<label>Tarefa<input name="title" maxlength="200" value="${esc(t.title)}" required></label>
     <div class="two"><label>${t.repeat === 'none' ? 'Data' : 'Começa em'}<input type="date" name="date" min="2000-01-01" max="2099-12-31" value="${esc(t.date)}" required></label><label>Horário<input type="time" name="time" value="${esc(t.time)}"></label></div>
-    <label>Repetir<select name="repeat">${opts([['none', 'Não repetir'], ['daily', 'Todo dia'], ['weekly', 'Toda semana']], t.repeat)}</select></label>`,
+    <label>Repetir<select name="repeat">${opts([['none', 'Não repetir'], ['daily', 'Todo dia'], ['weekly', 'Dias da semana']], t.repeat)}</select></label>
+    <div id="repDays" class="week" role="group" aria-label="Dias da semana" ${t.repeat === 'weekly' ? '' : 'hidden'}>${WD.map((d, i) => `<label><input type="checkbox" name="d${i}" ${daysOf(t).includes(i) ? 'checked' : ''}><span>${d}</span></label>`).join('')}</div>`,
   f => {
     if (!f.title.trim()) return 'Escreva a tarefa';
+    const days = WD.map((_, i) => i).filter(i => f['d' + i]);
+    if (f.repeat === 'weekly' && !days.length) return 'Marque pelo menos um dia da semana';
+    if (f.repeat === 'weekly' && days.length === 7) f.repeat = 'daily';
     // Ao mudar a data de uma tarefa única, a conclusão vai junto.
     if (t.repeat === 'none' && f.repeat === 'none' && t.done.includes(t.date)) t.done = [...new Set([...t.done.filter(d => d !== t.date), f.date])];
     if (t.repeat !== f.repeat) t.until = '';
     if (t.until && t.until < f.date) t.until = '';
     Object.assign(t, { title: f.title.trim(), date: f.date, time: f.time, repeat: f.repeat });
+    if (f.repeat === 'weekly') t.days = days; else delete t.days;
+    // Se ela sai da tela de agora, diz quando volta.
+    if (f.repeat === 'weekly' && !occurs(t, day)) {
+      let next = t.date > today() ? t.date : today();
+      while (!days.includes(parse(next).getDay())) next = addDays(next, 1);
+      if (!t.until) toast(`Aparece em ${weekday(next).toLowerCase()}, ${dayMonth(next)}`);
+    }
   }, () => {
     if (t.repeat !== 'none' && day > t.date) {
       if (!confirm('Excluir deste dia em diante? Os dias anteriores ficam no histórico.')) return false;
@@ -362,7 +495,7 @@ function editLoad(w, x) {
 function settings() {
   onSubmit = onDelete = null;
   $('#dlg').innerHTML = `<h2 id="dlgT">Ajustes e backup</h2>${accountBox()}<p>${auth ? 'Seus dados ficam neste aparelho e na sua conta.' : 'Seus dados ficam só neste aparelho.'} Exporte um backup de vez em quando e guarde em outro lugar.</p>
-    <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn sec full" data-act="wipe">Apagar gastos</button><button class="btn del full" data-act="close">Fechar</button>`;
+    <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn sec full" data-act="wipe">Apagar gastos</button><label class="motion">Animações<select id="motion">${opts([['auto', 'Seguir o aparelho'], ['on', 'Sempre ligadas']], localStorage.getItem(MOTION) === 'on' ? 'on' : 'auto')}</select></label><p id="motionHint" class="mute" role="status">${motionHint()}</p><button class="btn del full" data-act="close">Fechar</button>`;
   $('#dlg').showModal();
 }
 async function exportData() {
@@ -386,13 +519,19 @@ const toggle = (arr, v) => arr.includes(v) ? arr.filter(x => x !== v) : [...arr,
 const setDay = d => { day = d; month = d.slice(0, 7); render(); };
 
 const acts = {
-  tab: d => { tab = d.id; render(); scrollTo(0, 0); },
+  also: () => { if (performance.now() - dragEnd > 350) setAlso(!alsoOpen); },
+  tab: d => {
+    const way = tabAt(d.id) - tabAt(tab);
+    alsoOpen = false; tab = d.id; render(); scrollTo(0, 0);
+    // A tela nova entra pelo lado em que a aba está no menu.
+    if (way) $('#view').classList.add('enter', way > 0 ? 'ahead' : 'back');
+  },
   day: d => setDay(addDays(day, +d.n)),
   goToday: () => setDay(today()),
   pick: d => setDay(d.id),
   month: d => { month = addMonth(month, +d.n); day = month === today().slice(0, 7) ? today() : month + '-01'; render(); },
-  done: d => { const t = db.tasks.find(x => x.id === d.id); t.done = toggle(t.done, day); save(); },
-  lateDone: d => { const t = db.tasks.find(x => x.id === d.id); t.date = today(); t.done = [...new Set([...t.done, t.date])]; save(); },
+  done: d => check(() => { const t = db.tasks.find(x => x.id === d.id); t.done = toggle(t.done, day); }),
+  lateDone: d => check(() => { const t = db.tasks.find(x => x.id === d.id); t.date = today(); t.done = [...new Set([...t.done, t.date])]; }),
   bring: d => { const t = db.tasks.find(x => x.id === d.id); t.date = today(); save(); toast('Tarefa trazida para hoje'); },
   bringAll: () => {
     const list = lateTasks();
@@ -410,8 +549,8 @@ const acts = {
   newWorkout: () => editWorkout(),
   addEx: () => { $('#exs').insertAdjacentHTML('beforeend', exRow()); $('#exs').lastElementChild.querySelector('input').focus(); },
   rmEx: (d, el) => el.closest('.ex').remove(),
-  exDone: d => { const s = session(d.id); s.checked = toggle(s.checked, d.x);
-    const w = db.workouts.find(x => x.id === d.id); noteLoad(s, w, w.exercises.find(x => x.id === d.x), s.checked.includes(d.x)); save(); },
+  exDone: d => check(() => { const s = session(d.id); s.checked = toggle(s.checked, d.x);
+    const w = db.workouts.find(x => x.id === d.id); noteLoad(s, w, w.exercises.find(x => x.id === d.x), s.checked.includes(d.x)); }),
   load: d => { const w = db.workouts.find(x => x.id === d.id); editLoad(w, w.exercises.find(x => x.id === d.x)); },
   step: d => { const i = $('#dlg [name=load]'); const w = weight(i.value), unit = /[a-z]/i.test(i.value) && w ? ' ' + w.unit : ''; i.value = decimal(Math.max(0, (w?.n || 0) + Number(d.n))) + unit; },
   finish: d => { const s = session(d.id); s.finished = !s.finished;
@@ -449,6 +588,7 @@ document.addEventListener('input', e => {
   const n = pasted ?? Number(el.value.replace(/\D/g, '').slice(0, 11));
   el.value = !/\d/.test(el.value) || (!n && e.inputType?.startsWith('delete')) ? '' : amountText(n);
 });
+document.addEventListener('change', e => { if (e.target.matches('#dlg [name=repeat]')) $('#repDays').hidden = e.target.value !== 'weekly'; });
 document.addEventListener('submit', e => {
   e.preventDefault();
   const f = Object.fromEntries(new FormData(e.target));
