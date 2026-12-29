@@ -24,11 +24,13 @@
   <button data-act="tab" data-id="gastos"><svg viewBox="0 0 24 24"><path d="M3 7h18v12H3zM3 11h18M7 15h4"/></svg>Gastos</button>
   <button data-act="tab" data-id="treino"><svg viewBox="0 0 24 24"><path d="M7 6v12M17 6v12M3 9v6M21 9v6M7 12h10"/></svg>Treino</button>
 </nav>
-<dialog id="dlg"></dialog>
+<dialog id="dlg" aria-labelledby="dlgT"></dialog>
 <div id="toast" role="status"></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
+<input type="file" id="ofx" aria-label="Extrato OFX" multiple hidden>
 <script src="config.js"></script>
 <script src="sync.js"></script>
 <script src="app.js"></script>
+<script src="extrato.js"></script>
 </body>
 </html>

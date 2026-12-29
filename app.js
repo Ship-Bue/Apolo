@@ -1,6 +1,7 @@
 'use strict';
 const KEY = 'organizador-v1';
 const CATS = ['Alimentação', 'Mercado', 'Transporte', 'Moradia', 'Contas', 'Saúde', 'Lazer', 'Compras', 'Outros'];
+const IGNORE = 'Ignorar'; // só para filtros: o lançamento vem desmarcado no extrato
 const WD = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -26,11 +27,13 @@ function cents(text) {
   return /^\d{1,9}(\.\d{1,2})?$/.test(s) ? Math.round(Number(s) * 100) : null;
 }
 
-const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], budget: 0 });
+const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && iso(parse(v)) === v;
+const empty = () => ({ version: 1, tasks: [], expenses: [], workouts: [], sessions: [], rules: [], budget: 0 });
 
 // Aceita só o formato conhecido; lança erro se o arquivo não servir.
 function clean(raw) {
-  const isDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && iso(parse(v)) === v;
+  // Conserta anos digitados com 2 dígitos (0026 vira 2026).
+  const year = o => o && typeof o.date === 'string' && /^00\d\d-/.test(o.date) ? { ...o, date: '20' + o.date.slice(2) } : o;
   const need = (ok) => { if (!ok) throw new Error('formato inválido'); };
   const amount = v => Number.isSafeInteger(v) && v >= 0;
   need(raw && raw.version === 1);
@@ -38,13 +41,16 @@ function clean(raw) {
   return {
     version: 1,
     budget: amount(raw.budget) ? raw.budget : 0,
-    tasks: raw.tasks.map(t => {
+    // Filtros de categoria. Opcional: dados antigos não têm; um filtro estragado é só descartado.
+    rules: [...new Map((Array.isArray(raw.rules) ? raw.rules : []).filter(x => x && /^r-\w+$/.test(x.id) && typeof x.match === 'string' && x.match.trim() && (CATS.includes(x.cat) || x.cat === IGNORE))
+      .map(x => [x.id, { id: x.id, match: x.match, cat: x.cat, name: typeof x.name === 'string' ? x.name : '' }])).values()],
+    tasks: raw.tasks.map(year).map(t => {
       need(t.id && t.title && isDate(t.date));
       return { id: String(t.id), title: String(t.title), date: t.date, time: String(t.time || ''),
         repeat: ['daily', 'weekly'].includes(t.repeat) ? t.repeat : 'none',
         until: isDate(t.until) ? t.until : '', done: (Array.isArray(t.done) ? t.done : []).filter(isDate) };
     }),
-    expenses: raw.expenses.map(e => {
+    expenses: raw.expenses.map(year).map(e => {
       need(e.id && isDate(e.date) && amount(e.cents));
       return { id: String(e.id), date: e.date, cents: e.cents, desc: String(e.desc || ''), cat: CATS.includes(e.cat) ? e.cat : 'Outros' };
     }),
@@ -53,22 +59,38 @@ function clean(raw) {
       return { id: String(w.id), name: String(w.name), days: (Array.isArray(w.days) ? w.days : []).filter(d => Number.isInteger(d) && d >= 0 && d < 7),
         exercises: w.exercises.map(x => { need(x.id && x.name); return { id: String(x.id), name: String(x.name), sets: String(x.sets || ''), reps: String(x.reps || ''), load: String(x.load || '') }; }) };
     }),
-    sessions: raw.sessions.map(s => {
+    sessions: raw.sessions.map(year).map(s => {
       need(s.workoutId && isDate(s.date));
-      return { workoutId: String(s.workoutId), date: s.date, name: String(s.name || 'Treino'), checked: (Array.isArray(s.checked) ? s.checked : []).map(String), finished: !!s.finished };
+      return { workoutId: String(s.workoutId), date: s.date, name: String(s.name || 'Treino'), checked: (Array.isArray(s.checked) ? s.checked : []).map(String), finished: !!s.finished,
+        // Carga usada em cada exercício. Opcional: treinos antigos não têm esse campo.
+        ...(s.loads && typeof s.loads === 'object' && !Array.isArray(s.loads) && { loads: Object.fromEntries(Object.entries(s.loads).filter(([, v]) => v && typeof v === 'string')) }) };
     }),
   };
 }
 
-const newMeta = () => ({ uid: '', cursor: 0, shadow: {} });
+const newMeta = () => ({ uid: '', cursor: 0, shadow: {}, v: 2 });
+// Um item estragado não pode travar o app: ele é separado, e o texto original fica guardado.
+function salvage(raw, text) {
+  try { return clean(raw); } catch {}
+  const out = empty(); let lost = 0;
+  if (raw?.version !== 1) throw new Error('formato inválido');
+  Object.assign(out, clean({ ...empty(), budget: raw.budget, rules: raw.rules }));
+  for (const k of ['tasks', 'expenses', 'workouts', 'sessions']) for (const x of raw[k]) {
+    try { out[k].push(clean({ ...empty(), [k]: [x] })[k][0]); }
+    catch { lost++; delete meta.shadow[k === 'sessions' ? `${k}|${x?.date}|${x?.workoutId}` : `${k}|${x?.id}`]; }
+  }
+  if (lost) { localStorage.setItem('organizador-recusados', text); setTimeout(() => toast(`${lost} item com dados inválidos foi separado`), 500); }
+  return out;
+}
 let db = empty(), meta = newMeta(); // meta: o que já foi sincronizado; salvo junto com os dados
-const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? r.sync : newMeta();
+const readMeta = r => r.sync && typeof r.sync.uid === 'string' && Number.isSafeInteger(r.sync.cursor) && r.sync.shadow ? (r.sync.v === 2 ? r.sync : { ...r.sync, cursor: 0, v: 2 }) : newMeta(); // versões sem filtros pulavam os da nuvem: relê uma vez
 let locked = false; // dados ilegíveis: não sobrescrever
 try {
   const saved = localStorage.getItem(KEY);
-  if (saved) { const raw = JSON.parse(saved); db = clean(raw); meta = readMeta(raw); }
+  if (saved) { const raw = JSON.parse(saved); meta = readMeta(raw); db = salvage(raw, saved); }
 } catch { locked = true; }
 
+let allLate = false; // mostra todas as tarefas que ficaram para trás
 let tab = 'hoje', day = today(), month = day.slice(0, 7), lastToday = day;
 
 function toast(msg) {
@@ -92,6 +114,24 @@ const tasksOn = d => db.tasks.filter(t => occurs(t, d)).sort((a, b) =>
 const t2 = (t, d) => t.done.includes(d) ? 1 : 0;
 const spent = list => list.reduce((s, e) => s + e.cents, 0);
 const sessionOf = (id, d) => db.sessions.find(s => s.workoutId === id && s.date === d);
+// Tarefas únicas de dias anteriores que não foram concluídas, da mais recente para a mais antiga.
+const lateTasks = () => db.tasks.filter(t => t.repeat === 'none' && t.date < today() && !t.done.includes(t.date)).sort((a, b) => b.date.localeCompare(a.date));
+// "32,5 kg" vira { n: 32.5, unit: 'kg' }; texto livre, como "peso do corpo", devolve null.
+function weight(text) {
+  const m = /^(\d{1,4}(?:[.,]\d{1,2})?)\s*([a-zà-ú]*)$/i.exec(String(text ?? '').trim());
+  return m && { n: Number(m[1].replace(',', '.')), unit: m[2] || 'kg' };
+}
+const decimal = n => String(Math.round(n * 100) / 100).replace('.', ',');
+const loadLog = (id, x) => db.sessions.filter(s => s.workoutId === id && s.loads?.[x]).sort((a, b) => a.date.localeCompare(b.date)).map(s => ({ date: s.date, load: s.loads[x] }));
+const showLoad = t => { const n = weight(t); return n ? `${decimal(n.n)} ${n.unit}` : t || ''; };
+// Cargas escolhidas para um dia passado antes de marcar, ou desmarcadas há pouco.
+const planned = new Map(), planKey = (w, x) => `${day}|${w.id}|${x.id}`;
+const didIt = (s, x) => !!s && (s.checked.includes(x.id) || !!s.loads?.[x.id] || (s.finished && !s.checked.length));
+function loadOn(w, x, s) {
+  const known = s?.loads?.[x.id] || planned.get(planKey(w, x));
+  if (known || day >= today()) return known || x.load;
+  return didIt(s, x) ? '' : loadLog(w.id, x.id).filter(l => l.date < day).pop()?.load || x.load;
+}
 const exInfo = x => [x.sets && x.reps ? `${x.sets} × ${x.reps}` : x.sets ? `${x.sets} séries` : x.reps ? `${x.reps} reps` : '', x.load].filter(Boolean).join(', ');
 
 const ICON = { prev: 'M15 4l-8 8 8 8', next: 'M9 4l8 8-8 8', gear: 'M3 7h10M19 7h2M3 17h2M11 17h10M16 4v6M8 14v6' };
@@ -111,7 +151,16 @@ function taskList(d) {
 }
 function expenseList(list, showDate) {
   return `<div class="rows">${list.map(e => `<button class="row" data-act="expense" data-id="${esc(e.id)}">
-    <span class="grow">${esc(e.desc || e.cat)}<small>${esc([showDate && shortDate(e.date), e.desc && e.cat].filter(Boolean).join(', '))}</small></span><span class="num">${money(e.cents)}</span></button>`).join('')}</div>`;
+    <span class="grow">${esc(showDesc(e.desc) || e.cat)}<small>${esc([showDate && shortDate(e.date), e.desc && e.cat].filter(Boolean).join(', '))}</small></span><span class="num">${money(e.cents)}</span></button>`).join('')}</div>`;
+}
+function lateList() {
+  const list = lateTasks(), show = allLate ? list : list.slice(0, 3);
+  if (!list.length) return '';
+  return `<h2>Ficou para trás</h2><div class="rows">${show.map(t => `<div class="row">
+    <input class="check" type="checkbox" data-act="lateDone" data-id="${esc(t.id)}" aria-label="Concluir hoje ${esc(t.title)}">
+    <button class="grow" data-act="task" data-id="${esc(t.id)}"><span class="what">${esc(t.title)}</span><small>${esc(`${weekday(t.date)}, ${dayMonth(t.date)}`)}</small></button>
+    <button class="go side" data-act="bring" data-id="${esc(t.id)}" aria-label="Fazer hoje ${esc(t.title)}">Fazer hoje</button></div>`).join('')}</div>` +
+    (list.length > show.length ? `<button class="btn del full" data-act="allLate">Ver todas (${list.length})</button>` : list.length > 1 ? '<button class="btn sec full" data-act="bringAll">Trazer todas para hoje</button>' : '');
 }
 const quick = '<form class="quick" data-form="quick"><input name="title" maxlength="200" placeholder="Nova tarefa" aria-label="Nova tarefa" autocomplete="off" enterkeyhint="done" required><button class="btn" aria-label="Adicionar tarefa">+</button></form>';
 
@@ -122,7 +171,7 @@ const views = {
     const ex = db.expenses.filter(e => e.date === day);
     return hero(weekday(day), list.length ? ok / list.length : null, dayMonth(day), 'day',
       `<p class="sum">${!list.length ? 'Dia livre' : ok === list.length ? 'Tudo feito' : `${ok} de ${list.length} feitas`}</p>`, true) +
-      quick + taskList(day) + '<h2>Também no dia</h2><div class="rows">' +
+      quick + taskList(day) + (day === today() ? lateList() : '') + '<h2>Também no dia</h2><div class="rows">' +
       ws.map(w => `<button class="row" data-act="tab" data-id="treino"><span class="grow">${esc(w.name)}</span><span class="${sessionOf(w.id, day)?.finished ? 'mute' : 'go'}">${sessionOf(w.id, day)?.finished ? 'Treino feito' : 'Treinar'}</span></button>`).join('') +
       `<button class="row" data-act="newExpense"><span class="grow">Gastos<small>Toque para lançar</small></span><span class="num">${money(spent(ex))}</span></button></div>`;
   },
@@ -147,10 +196,10 @@ const views = {
     const cats = CATS.map(c => [c, spent(list.filter(e => e.cat === c))]).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
     return hero((total / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }), db.budget ? Math.min(total / db.budget, 1) : null, monthName(month), 'month',
       `<p class="${db.budget && left < 0 ? 'over' : 'sum'}">${!db.budget ? 'reais gastos no mês' : left < 0 ? `${money(-left)} acima do limite de ${money(db.budget)}` : `reais gastos. Restam ${money(left)} de ${money(db.budget)}`}</p>`) +
-      '<div class="gap"></div><button class="btn full" data-act="newExpense">Adicionar gasto</button>' +
+      '<div class="gap"></div><button class="btn full" data-act="newExpense">Adicionar gasto</button><button class="btn sec full" data-act="statement">Importar extrato</button>' +
       `<button class="btn del full" data-act="budget">${db.budget ? 'Alterar limite mensal' : 'Definir limite mensal'}</button>` +
       (cats.length ? `<h2>Para onde foi</h2>${cats.map(([c, v]) => `<div class="cat"><span>${c}</span><span class="num">${money(v)}</span></div><progress max="${total}" value="${v}" aria-label="${c}"></progress>`).join('')}` : '') +
-      '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="empty">Nenhum gasto neste mês.</p>');
+      rulesList() + '<h2>Lançamentos</h2>' + (list.length ? expenseList(list, true) : '<p class="empty">Nenhum gasto neste mês.</p>');
   },
   treino() {
     const wd = parse(day).getDay();
@@ -163,7 +212,11 @@ const views = {
       list.map(w => {
         const s = sessionOf(w.id, day);
         return `<section class="plan"><div class="head"><div class="grow"><h2>${esc(w.name)}</h2><span class="mute">${w.days.map(d => WD[d]).join(', ') || 'Sem dia fixo'}</span></div><button class="btn del" data-act="workout" data-id="${esc(w.id)}">Editar</button></div><div class="rows">` +
-          w.exercises.map(x => `<label class="row ${s?.checked.includes(x.id) ? 'done' : ''}"><input class="check" type="checkbox" data-act="exDone" data-id="${esc(w.id)}" data-x="${esc(x.id)}" ${s?.checked.includes(x.id) ? 'checked' : ''}><span class="grow"><span class="what">${esc(x.name)}</span><small>${esc(exInfo(x))}</small></span></label>`).join('') +
+          w.exercises.map(x => {
+            const load = loadOn(w, x, s), last = loadLog(w.id, x.id).filter(l => l.date < day).pop()?.load;
+            return `<div class="row ${s?.checked.includes(x.id) ? 'done' : ''}"><label class="pick"><input class="check" type="checkbox" data-act="exDone" data-id="${esc(w.id)}" data-x="${esc(x.id)}" ${s?.checked.includes(x.id) ? 'checked' : ''}><span class="grow"><span class="what">${esc(x.name)}</span><small>${esc(exInfo({ ...x, load: last && showLoad(last) !== showLoad(load) ? `antes ${last}` : '' }))}</small></span></label>
+              <button class="side ${load ? 'num' : 'go'}" data-act="load" data-id="${esc(w.id)}" data-x="${esc(x.id)}" aria-label="${esc(`Carga de ${x.name}: ${load || 'não informada'}`)}">${esc(load || 'Carga')}</button></div>`;
+          }).join('') +
           `</div><button class="btn full ${s?.finished ? 'sec' : ''}" data-act="finish" data-id="${esc(w.id)}">${s?.finished ? 'Desfazer conclusão' : 'Concluir treino'}</button></section>`;
       }).join('') + `<div class="gap"></div><button class="btn full ${list.length ? 'sec' : ''}" data-act="newWorkout">Novo treino</button>` +
       (hist.length ? `<h2>Histórico</h2><p class="mute">Treinos neste mês: ${hist.filter(s => s.date.startsWith(today().slice(0, 7))).length}</p><div class="rows">${hist.slice(0, 20).map(s => `<div class="row"><span class="grow">${esc(s.name)}</span><span class="mute">${shortDate(s.date)}</span></div>`).join('')}</div>` : '');
@@ -205,29 +258,32 @@ function renderKeepingInput() {
   if (now && focus) now.focus();
 }
 function render() {
+  const f = document.activeElement?.closest?.('#view [data-act]')?.dataset, had = f && { ...f };
   $('#tabs').hidden = needLogin();
   if (needLogin()) { $('#view').innerHTML = loginView(); paintWord(); return; }
   $('#view').innerHTML = (locked ? '<div class="over"><b>Não consegui ler os dados salvos.</b><p>Eles não foram apagados. Restaure um backup em Ajustes.</p></div>' : '') + views[tab]();
   document.querySelectorAll('#tabs button').forEach(b => b.dataset.id === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  if (had) [...document.querySelectorAll(`#view [data-act="${had.act}"]`)].find(e => e.dataset.id === had.id && e.dataset.x === had.x && e.dataset.n === had.n)?.focus({ preventScroll: true });
   paintWord();
 }
 
 let onSubmit = null, onDelete = null;
-function form(title, body, submit, del) {
+function form(title, body, submit, del, after = '') {
   onSubmit = submit; onDelete = del || null;
-  $('#dlg').innerHTML = `<form data-form="dialog"><h2>${esc(title)}</h2>${body}<div class="actions"><button type="button" class="btn sec" data-act="close">Cancelar</button><button class="btn">Salvar</button></div>${del ? '<button type="button" class="btn del full" data-act="delete">Excluir</button>' : ''}</form>`;
+  $('#dlg').innerHTML = `<form data-form="dialog"><h2 id="dlgT">${esc(title)}</h2>${body}<div class="actions"><button type="button" class="btn sec" data-act="close">Cancelar</button><button class="btn">Salvar</button></div>${del ? '<button type="button" class="btn del full" data-act="delete">Excluir</button>' : ''}${after}</form>`;
   $('#dlg').showModal();
 }
 const opts = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
 
 function editTask(t) {
   form('Editar tarefa', `<label>Tarefa<input name="title" maxlength="200" value="${esc(t.title)}" required></label>
-    <div class="two"><label>${t.repeat === 'none' ? 'Data' : 'Começa em'}<input type="date" name="date" value="${esc(t.date)}" required></label><label>Horário<input type="time" name="time" value="${esc(t.time)}"></label></div>
+    <div class="two"><label>${t.repeat === 'none' ? 'Data' : 'Começa em'}<input type="date" name="date" min="2000-01-01" max="2099-12-31" value="${esc(t.date)}" required></label><label>Horário<input type="time" name="time" value="${esc(t.time)}"></label></div>
     <label>Repetir<select name="repeat">${opts([['none', 'Não repetir'], ['daily', 'Todo dia'], ['weekly', 'Toda semana']], t.repeat)}</select></label>`,
   f => {
     if (!f.title.trim()) return 'Escreva a tarefa';
     // Ao mudar a data de uma tarefa única, a conclusão vai junto.
-    if (t.repeat === 'none' && f.repeat === 'none' && t.done.length) t.done = [f.date];
+    if (t.repeat === 'none' && f.repeat === 'none' && t.done.includes(t.date)) t.done = [...new Set([...t.done.filter(d => d !== t.date), f.date])];
+    if (t.repeat !== f.repeat) t.until = '';
     if (t.until && t.until < f.date) t.until = '';
     Object.assign(t, { title: f.title.trim(), date: f.date, time: f.time, repeat: f.repeat });
   }, () => {
@@ -244,12 +300,14 @@ function editExpense(e) {
   const date = tab === 'gastos' ? (month === today().slice(0, 7) ? today() : month + '-01') : day;
   form(e ? 'Editar gasto' : 'Novo gasto', `<label>Valor (R$)<input name="value" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${e ? (e.cents / 100).toFixed(2).replace('.', ',') : ''}" required></label>
     <label>Descrição<input name="desc" maxlength="200" value="${esc(e?.desc)}" placeholder="Opcional"></label>
-    <div class="two"><label>Categoria<select name="cat">${opts(CATS.map(c => [c, c]), e?.cat || CATS[0])}</select></label><label>Data<input type="date" name="date" value="${esc(e?.date || date)}" required></label></div>`,
+    <div class="two"><label>Categoria<select name="cat">${opts(CATS.map(c => [c, c]), e?.cat || CATS[0])}</select></label><label>Data<input type="date" name="date" min="2000-01-01" max="2099-12-31" value="${esc(e?.date || date)}" required></label></div>`,
   f => {
     const c = cents(f.value);
     if (!c) return 'Digite um valor válido, como 25,90';
     const v = { cents: c, desc: f.desc.trim(), cat: f.cat, date: f.date };
+    const moved = e && e.cat !== v.cat;
     if (e) Object.assign(e, v); else db.expenses.push({ id: uid(), ...v });
+    if (moved) offerRule(e);
   }, e && (() => { if (!confirm('Excluir este gasto?')) return false; db.expenses = db.expenses.filter(x => x !== e); }));
 }
 const exRow = (x = { id: uid() }) => `<div class="ex" data-x="${esc(x.id)}"><div class="top"><input data-f="name" maxlength="100" value="${esc(x.name)}" placeholder="Exercício" aria-label="Exercício"><button type="button" class="icon" data-act="rmEx" aria-label="Remover exercício"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button></div>
@@ -270,9 +328,35 @@ function editWorkout(w) {
     if (w) Object.assign(w, v); else db.workouts.push({ id: uid(), ...v });
   }, w && (() => { if (!confirm('Excluir este treino? O histórico será mantido.')) return false; db.workouts = db.workouts.filter(x => x !== w); }));
 }
+// Marcar um exercício guarda a carga usada no dia; desmarcar apaga esse registro.
+function noteLoad(s, w, x, on) {
+  s.loads ??= {};
+  const load = loadOn(w, x, null), old = s.loads[x.id];
+  if (on) { if (!old && load) s.loads[x.id] = load; planned.delete(planKey(w, x)); }
+  else { if (old && day < today()) planned.set(planKey(w, x), old); delete s.loads[x.id]; }
+}
+function editLoad(w, x) {
+  const s = sessionOf(w.id, day), cur = loadOn(w, x, s), num = weight(cur), unit = num?.unit || 'kg';
+  const log = loadLog(w.id, x.id), nums = log.map(l => weight(l.load)).filter(l => l?.unit.toLowerCase() === unit.toLowerCase()), max = Math.max(0, ...nums.map(l => l.n));
+  const free = cur && !num; // carga em texto livre: sem os botões de mais e menos
+  const input = `<input name="load" maxlength="20" autocomplete="off" aria-label="Carga" value="${esc(num ? decimal(num.n) : cur)}" ${free ? '' : 'inputmode="decimal" placeholder="0"'}>`;
+  const first = log[0], last = log[log.length - 1];
+  form(x.name, free ? `<label>Carga${input}</label>` : `<span class="mute">Carga (${esc(unit)})</span><div class="step"><button type="button" class="btn sec" data-act="step" data-n="-2.5" aria-label="Diminuir 2,5">−</button>${input}<button type="button" class="btn sec" data-act="step" data-n="2.5" aria-label="Aumentar 2,5">+</button></div>`,
+  f => {
+    const text = f.load.trim(), n = weight(text);
+    if (text && !free && !n) return 'Digite um número, como 32,5';
+    const load = n ? `${decimal(n.n)} ${/[a-z]/i.test(text) ? n.unit : unit}` : text;
+    if (didIt(s, x)) { s.loads ??= {}; if (load) s.loads[x.id] = load; else delete s.loads[x.id]; }
+    else if (day < today()) planned.set(planKey(w, x), load);
+    // Corrigir um treino antigo não muda a carga do próximo, se já houve outro depois.
+    if (!log.some(l => l.date > day)) x.load = load;
+  }, null, !log.length ? '<p class="mute log">Marque o exercício como feito para guardar a carga do dia. A evolução aparece aqui.</p>' :
+    `<p class="mute log">${log.length > 1 && showLoad(first.load) !== showLoad(last.load) ? `De ${esc(showLoad(first.load))} para ${esc(showLoad(last.load))} desde ${esc(dayMonth(first.date))}` : `Registros: ${log.length}`}</p>` +
+    log.slice(-8).reverse().map(l => { const v = weight(l.load), bar = max && v?.unit.toLowerCase() === unit.toLowerCase(); return `<div class="cat"><span>${esc(shortDate(l.date))}</span><span class="num">${esc(showLoad(l.load))}</span></div>${bar ? `<progress max="${max}" value="${v.n}" aria-hidden="true"></progress>` : ''}`; }).join(''));
+}
 function settings() {
   onSubmit = onDelete = null;
-  $('#dlg').innerHTML = `<h2>Ajustes e backup</h2>${accountBox()}<p>${auth ? 'Seus dados ficam neste aparelho e na sua conta.' : 'Seus dados ficam só neste aparelho.'} Exporte um backup de vez em quando e guarde em outro lugar.</p>
+  $('#dlg').innerHTML = `<h2 id="dlgT">Ajustes e backup</h2>${accountBox()}<p>${auth ? 'Seus dados ficam neste aparelho e na sua conta.' : 'Seus dados ficam só neste aparelho.'} Exporte um backup de vez em quando e guarde em outro lugar.</p>
     <button class="btn full" data-act="export">Exportar backup</button><button class="btn sec full" data-act="import">Restaurar backup</button><button class="btn del full" data-act="close">Fechar</button>`;
   $('#dlg').showModal();
 }
@@ -289,7 +373,7 @@ async function exportData() {
 }
 function session(id) {
   let s = sessionOf(id, day);
-  if (!s) { s = { workoutId: id, date: day, name: '', checked: [], finished: false }; db.sessions.push(s); }
+  if (!s) { s = { workoutId: id, date: day, name: '', checked: [], finished: false, loads: {} }; db.sessions.push(s); }
   s.name = db.workouts.find(w => w.id === id).name;
   return s;
 }
@@ -303,6 +387,15 @@ const acts = {
   pick: d => setDay(d.id),
   month: d => { month = addMonth(month, +d.n); day = month === today().slice(0, 7) ? today() : month + '-01'; render(); },
   done: d => { const t = db.tasks.find(x => x.id === d.id); t.done = toggle(t.done, day); save(); },
+  lateDone: d => { const t = db.tasks.find(x => x.id === d.id); t.date = today(); t.done = [...new Set([...t.done, t.date])]; save(); },
+  bring: d => { const t = db.tasks.find(x => x.id === d.id); t.date = today(); save(); toast('Tarefa trazida para hoje'); },
+  bringAll: () => {
+    const list = lateTasks();
+    if (!confirm(`Trazer ${list.length} tarefas para hoje?`)) return;
+    for (const t of list) t.date = today();
+    save(); toast('Tarefas trazidas para hoje');
+  },
+  allLate: () => { allLate = true; render(); },
   task: d => editTask(db.tasks.find(x => x.id === d.id)),
   expense: d => editExpense(db.expenses.find(x => x.id === d.id)),
   newExpense: () => editExpense(),
@@ -312,14 +405,25 @@ const acts = {
   newWorkout: () => editWorkout(),
   addEx: () => { $('#exs').insertAdjacentHTML('beforeend', exRow()); $('#exs').lastElementChild.querySelector('input').focus(); },
   rmEx: (d, el) => el.closest('.ex').remove(),
-  exDone: d => { const s = session(d.id); s.checked = toggle(s.checked, d.x); save(); },
-  finish: d => { const s = session(d.id); s.finished = !s.finished; save(); if (s.finished) toast('Treino concluído'); },
+  exDone: d => { const s = session(d.id); s.checked = toggle(s.checked, d.x);
+    const w = db.workouts.find(x => x.id === d.id); noteLoad(s, w, w.exercises.find(x => x.id === d.x), s.checked.includes(d.x)); save(); },
+  load: d => { const w = db.workouts.find(x => x.id === d.id); editLoad(w, w.exercises.find(x => x.id === d.x)); },
+  step: d => { const i = $('#dlg [name=load]'); const w = weight(i.value), unit = /[a-z]/i.test(i.value) && w ? ' ' + w.unit : ''; i.value = decimal(Math.max(0, (w?.n || 0) + Number(d.n))) + unit; },
+  finish: d => { const s = session(d.id); s.finished = !s.finished;
+    // Concluir sem marcar nada vale por todos os exercícios.
+    const w = db.workouts.find(x => x.id === d.id);
+    for (const x of w.exercises) if (!s.checked.includes(x.id) && (!s.finished || !s.checked.length)) noteLoad(s, w, x, s.finished);
+    save(); if (s.finished) toast('Treino concluído'); },
   settings, export: exportData, logout,
   syncNow: () => sync(true),
   authMode: d => { authMode = d.id; status = ''; render(); },
   noAccount: () => { localStorage.setItem(LOCAL_ONLY, '1'); render(); },
   showLogin: () => { localStorage.removeItem(LOCAL_ONLY); $('#dlg').close(); render(); },
   import: () => $('#file').click(),
+  newRule: () => editRule(),
+  rule: d => editRule(db.rules.find(x => x.id === d.id)),
+  allRules: () => { allRules = true; render(); },
+  statement: () => $('#ofx').click(),
   close: () => $('#dlg').close(),
   delete: () => { if (onDelete && onDelete() !== false) { $('#dlg').close(); save(); } },
 };
@@ -336,7 +440,7 @@ document.addEventListener('submit', e => {
     db.tasks.push({ id: uid(), title: f.title.trim(), date: day, time: '', repeat: 'none', until: '', done: [] });
     save(); $('.quick input').focus();
   } else if (onSubmit) {
-    const err = onSubmit(f);
+    const err = f.date !== undefined && !(isDate(f.date) && f.date >= '2000-01-01' && f.date <= '2099-12-31') ? 'Confira a data. O ano precisa ter 4 dígitos.' : onSubmit(f);
     if (err) return alert(err);
     $('#dlg').close(); save();
   }
@@ -345,22 +449,44 @@ $('#file').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
   let data;
-  try { data = clean(JSON.parse(await file.text())); } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
-  if (!confirm(`Restaurar ${data.tasks.length} tarefas, ${data.expenses.length} gastos e ${data.workouts.length} treinos? Isso substitui os dados atuais${auth ? ' em todos os seus aparelhos' : ''}.`)) return;
+  try { const raw = JSON.parse(await file.text()); data = clean(raw); if (!raw.rules) data.rules = db.rules; } catch { return alert('Este arquivo não é um backup válido. Nada foi alterado.'); }
+  if (!confirm(`Restaurar ${data.tasks.length} tarefas, ${data.expenses.length} gastos e ${data.workouts.length} treinos? Isso substitui os dados atuais${auth ? ' em todos os seus aparelhos' : meta.uid ? ' e, quando você entrar na conta, os dos outros aparelhos' : ''}.`)) return;
   db = data; locked = false; $('#dlg').close(); save(); toast('Backup restaurado');
 });
-// Virou o dia com o app aberto em segundo plano.
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || lastToday === today()) return;
+// Virou o dia com o app aberto: a tela acompanha. Com formulário aberto, espera fechar.
+function checkDay() {
+  if (lastToday === today() || $('#dlg').open) return false;
   const wasToday = day === lastToday; lastToday = today();
-  if (wasToday) setDay(lastToday); else render();
-});
-// Outra aba alterou os dados.
+  if (wasToday) { day = lastToday; month = day.slice(0, 7); }
+  renderKeepingInput();
+  return wasToday;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDay(); });
+setInterval(checkDay, 15000);
+// Um toque dado na tela de ontem não pode valer para hoje.
+for (const type of ['click', 'submit']) document.addEventListener(type, e => {
+  if (checkDay()) { e.preventDefault(); e.stopImmediatePropagation(); toast('O dia virou. Confira e toque de novo.'); }
+}, true);
+// Traz o que outra aba gravou sem trocar os objetos que um formulário aberto está editando.
+function adopt(text) {
+  let raw, next;
+  try { raw = JSON.parse(text); next = clean(raw); } catch { return; }
+  const old = flat(db);
+  for (const k of ['tasks', 'expenses', 'workouts', 'sessions']) next[k] = next[k].map(x => {
+    const same = old[k === 'sessions' ? `${k}|${x.date}|${x.workoutId}` : `${k}|${x.id}`];
+    if (!same) return x;
+    for (const f of Object.keys(same)) delete same[f];
+    return Object.assign(same, x);
+  });
+  db = next; meta = readMeta(raw); locked = false; renderKeepingInput();
+}
 addEventListener('storage', e => {
-  if (e.key === AUTH) { auth = readAuth(); $('#dlg').close(); render(); return; }
-  if (e.key !== KEY || !e.newValue) return;
-  try { const raw = JSON.parse(e.newValue); db = clean(raw); meta = readMeta(raw); locked = false; $('#dlg').close(); render(); } catch {}
+  if (e.key === AUTH) {
+    const uid = auth?.uid; auth = readAuth();
+    if (auth?.uid !== uid) { $('#dlg').close(); render(); }
+  } else if (e.key === KEY && e.newValue) adopt(e.newValue);
 });
+addEventListener('pageshow', e => { const t = e.persisted && localStorage.getItem(KEY); if (t) adopt(t); });
 
 render();
 startSync();

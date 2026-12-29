@@ -15,34 +15,57 @@ function flat(d) {
   for (const k of ['tasks', 'expenses', 'workouts']) for (const x of d[k]) m[`${k}|${x.id}`] = x;
   for (const s of d.sessions) m[`sessions|${s.date}|${s.workoutId}`] = s;
   if (d.budget) m['settings|budget'] = { cents: d.budget };
+  for (const r of d.rules) m[`settings|${r.id}`] = r;
   return m;
 }
 function unflat(m) {
   const d = empty();
   for (const k of Object.keys(m).sort()) {
     const kind = k.slice(0, k.indexOf('|'));
-    if (kind === 'settings') d.budget = m[k].cents; else d[kind].push(m[k]);
+    if (kind === 'settings') { if (k === 'settings|budget') d.budget = m[k].cents; else d.rules.push(m[k]); } else d[kind].push(m[k]);
   }
   return clean(d);
 }
 // Item vindo da nuvem no formato do app, ou null se for inválido.
 function cleanItem(kind, data) {
   try {
+    if (kind === 'settings' && data.match) return clean({ ...empty(), rules: [data] }).rules[0] || null;
     if (kind === 'settings') return Number.isSafeInteger(data.cents) && data.cents > 0 ? { cents: data.cents } : null;
     return clean({ ...empty(), [kind]: [data] })[kind][0];
   } catch { return null; }
 }
 // Junta alterações dos dois lados a partir da última versão em comum.
 function merge3(base, loc, rem) {
-  if (!loc) return base ? null : rem;
+  if (!loc) return base && canon(rem) === canon(base) ? null : rem; // editado lá e excluído aqui: a edição fica
   if (!rem) return canon(loc) === canon(base) ? null : loc;
   const out = { ...rem };
+  // Sem o campo 'loads', o item veio de um aparelho com a versão antiga do app: mantém as cargas daqui.
+  if (loc.loads) out.loads = rem.loads ? mergeLoads(base?.loads || {}, loc.loads, rem.loads) : loc.loads;
   for (const k of Object.keys(loc)) {
+    if (k === 'loads') continue;
     if (canon(loc[k]) === canon(base?.[k])) continue;
-    if (k === 'done' || k === 'checked') {
+    // Mesmos exercícios nos três lados: junta um a um, para a carga de um não desfazer a do outro.
+    if (k === 'exercises') out[k] = mergeExercises(base?.[k] || [], loc[k], rem[k]);
+    else if (k === 'done' || k === 'checked') {
       const old = base?.[k] || [];
       out[k] = [...new Set([...rem[k].filter(x => loc[k].includes(x) || !old.includes(x)), ...loc[k].filter(x => !old.includes(x))])].sort();
     } else out[k] = !base && k === 'finished' ? loc[k] || rem[k] : loc[k];
+  }
+  // Carga só vale para exercício feito.
+  if (out.loads && !out.finished) out.loads = Object.fromEntries(Object.entries(out.loads).filter(([x]) => out.checked.includes(x)));
+  // Tarefa única concluída num aparelho e mudada de dia no outro: a conclusão vai para o novo dia.
+  if (base?.repeat === 'none' && out.repeat === 'none' && !base.done.length && out.done.length && !out.done.includes(out.date)) out.done = [out.date];
+  return out;
+}
+function mergeExercises(base, loc, rem) {
+  const by = (l, x) => l.find(y => y.id === x.id);
+  return [...rem.map(x => merge3(by(base, x), by(loc, x), x)), ...loc.filter(x => !by(rem, x)).map(x => merge3(by(base, x), x, null))].filter(Boolean);
+}
+function mergeLoads(base, loc, rem) {
+  const out = { ...rem };
+  for (const k of new Set([...Object.keys(base), ...Object.keys(loc)])) {
+    if (loc[k] === base[k]) continue;
+    if (loc[k]) out[k] = loc[k]; else delete out[k];
   }
   return out;
 }
@@ -154,7 +177,7 @@ function loginView() {
 }
 function enter(j) {
   if (meta.uid && meta.uid !== j.user.id) {
-    if (!confirm('Este aparelho tem dados de outra conta. Remover esses dados daqui e entrar com esta conta?')) return;
+    if (!confirm('Este aparelho tem dados de outra conta' + (pending().length ? `, com ${pending().length} alterações que ainda não foram enviadas e serão PERDIDAS` : '') + '. Remover esses dados daqui e entrar com esta conta?')) return;
     db = empty(); meta = newMeta();
   }
   keepSession(j); localStorage.removeItem(LOCAL_ONLY);
@@ -183,6 +206,7 @@ async function authSubmit(f, el) {
   finally { btn.disabled = false; }
 }
 async function logout() {
+  if (locked) return alert('Os dados deste aparelho não puderam ser lidos. Exporte um backup e restaure um válido antes de sair.');
   if (!confirm('Sair da conta? Os dados saem deste aparelho e continuam guardados na sua conta.')) return;
   if (running) await running;
   await sync(true);
