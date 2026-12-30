@@ -6,7 +6,8 @@
 html{-webkit-text-size-adjust:100%;background:#000}
 body{margin:0;background:var(--bg);color:var(--ink);font:calc(17px*var(--fs))/1.45 Geologica,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 main{position:relative;z-index:0;overflow-x:clip;max-width:620px;margin:auto;padding:0 18px calc(110px + env(safe-area-inset-bottom))}
-main{touch-action:pan-y}
+/* Altura mínima: com pouco conteúdo, deslizar na parte vazia da tela também vale. */
+main{touch-action:pan-y;min-height:100vh;min-height:100dvh}
 /* Trocar de aba deslizando: a tela atual e a vizinha acompanham o dedo. */
 .peek{position:fixed;inset:0;overflow:hidden;max-width:620px;margin:auto;padding:0 18px;background:#000;pointer-events:none;transform:translateX(var(--dx))}
 .slide>:not(.also){transform:translateX(var(--dx))}
